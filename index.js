@@ -428,7 +428,8 @@ export function parseRunRecords(text) {
  */
 export function sessionSnapshot(origin, environment = process.env) {
   const env = environment
-  const launchedThroughSsh = (typeof env.SSH_CONNECTION === 'string' && env.SSH_CONNECTION !== '')
+  const launchedThroughSsh = env.DSH_REMOTE_DASH === '1'
+    || (typeof env.SSH_CONNECTION === 'string' && env.SSH_CONNECTION !== '')
     || (typeof env.SSH_TTY === 'string' && env.SSH_TTY !== '')
   const tmux = typeof env.TMUX === 'string' && env.TMUX !== ''
   const systemd = typeof env.INVOCATION_ID === 'string' && env.INVOCATION_ID !== ''
@@ -1894,7 +1895,7 @@ export function createEngine(options = {}) {
       const launch = [
         `mkdir -p "${PID_DIR}"`,
         `echo $$ > "${PID_DIR}/${session.id}.pid"`,
-        'exec dsh --profile web --no-open --port 0',
+        'exec env DSH_REMOTE_DASH=1 dsh --profile web --no-open --port 0',
       ].join(' && ')
       const command = remoteCommand(prefix ?? '', launch)
       let child

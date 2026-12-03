@@ -1534,6 +1534,7 @@ window.__ModuleLoader__.load({
         return h('div', { style: styles.syncBox },
           h('div', { style: styles.syncHeader },
             h('span', { style: styles.syncTitle }, t('sessionsTitle', { host: row.host })),
+            h('span', { style: styles.spacer }),
             h('button', {
               type: 'button',
               style: styles.quiet,
@@ -1541,7 +1542,17 @@ window.__ModuleLoader__.load({
               onClick: () => {
                 void loadSessions(row.host)
               },
-            }, t('sessionsRefresh'))),
+            }, t('sessionsRefresh')),
+            (hosts.capabilities ?? []).includes('killAll')
+              ? h('button', {
+                type: 'button',
+                style: styles.quietDanger,
+                disabled: busy,
+                onClick: () => {
+                  setConfirmKill((previous) => ({ ...previous, [row.host]: true }))
+                },
+              }, t('killAll'))
+              : null),
           list === undefined || list.loading === true
             ? h('p', { style: styles.meta }, t('sessionsLoading'))
             : list.error !== ''
@@ -1856,16 +1867,6 @@ window.__ModuleLoader__.load({
               }, busyAction === 'disconnect' ? t('stopping') : t('stop'))
               : null,
             h('span', { style: styles.spacer }),
-            (hosts.capabilities ?? []).includes('killAll')
-              ? h('button', {
-                type: 'button',
-                style: styles.quietDanger,
-                disabled,
-                onClick: () => {
-                  setConfirmKill((previous) => ({ ...previous, [row.host]: true }))
-                },
-              }, t('killAll'))
-              : null,
             row.source === 'saved'
               ? h('button', {
                 type: 'button',
@@ -2378,21 +2379,6 @@ window.__ModuleLoader__.load({
     }
 
     /** The composer-dock chip that opens the dialog. */
-    function makeChip(launcher) {
-      return function RemoteDshChip(props) {
-        const t = typeof props?.t === 'function' ? props.t : (key) => key
-        return h('button', {
-          type: 'button',
-          style: styles.chip,
-          title: t('launcherHint'),
-          onClick: () => {
-            launcher.set(true)
-          },
-        }, t('launcherTitle'))
-      }
-    }
-
-    /** The frame-wide dialog; it renders nothing while closed. */
     function makeDialog(launcher) {
       return function RemoteDshDialog(props) {
         const t = typeof props?.t === 'function' ? props.t : (key) => key
@@ -2484,12 +2470,6 @@ window.__ModuleLoader__.load({
           order: 40,
           locale: NS,
         }, makeFooterAction(launcher)))
-        ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
-          name: 'conversation.composer.dock',
-          id: 'remote-dsh-launcher',
-          order: 6,
-          locale: NS,
-        }, makeChip(launcher)))
         ctx.slots.inject('shell.overlay', () => ctx.slots.register({
           name: 'shell.overlay',
           id: 'remote-dsh-launcher',

@@ -27,7 +27,7 @@
 import { createHash } from 'node:crypto'
 import { spawn as nodeSpawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { cp, mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises'
+import { cp, mkdir, readFile, realpath, stat, unlink, writeFile } from 'node:fs/promises'
 import { connect as netConnect, createServer } from 'node:net'
 import { homedir, hostname } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -393,6 +393,34 @@ export function planPullActions({ remotePlugins, localPlugins }) {
   })
 }
 
+/** The Harness home directory for an environment. */
+function harnessHome(environment = process.env) {
+  return typeof environment.DSH_HOME === 'string' && environment.DSH_HOME !== ''
+    ? environment.DSH_HOME
+    : join(homedir(), '.dsh')
+}
+
+/**
+ * Parse one-line JSON launch records published by running Web Hosts.
+ * @param {string} text - concatenated run records.
+ */
+export function parseRunRecords(text) {
+  const records = []
+  for (const rawLine of String(text ?? '').split('\n')) {
+    const line = rawLine.trim()
+    if (!line.startsWith('{')) continue
+    try {
+      const value = JSON.parse(line)
+      if (value !== null && typeof value === 'object' && Number.isSafeInteger(value.pid) && value.pid > 0) {
+        records.push(value)
+      }
+    } catch {
+      // A partial or foreign line is ignored.
+    }
+  }
+  return records
+}
+
 /**
  * Describe how this Web Host was launched, for the shell's SSH status bar.
  * @param {string | null} origin - the listener origin, when it is known.
@@ -449,6 +477,8 @@ export function createEngine(options = {}) {
   const reports = new Map()
   /** Live and failed sessions by SSH destination. */
   const sessions = new Map()
+  /** Tunnels to sessions this plugin attached to, keyed host:pid. */
+  const attachedSessions = new Map()
   /** Connections being established, so one click cannot start two. */
   const pending = new Map()
   let disposed = false
@@ -1316,6 +1346,139 @@ export function createEngine(options = {}) {
     return { host, profileDir, pullRoot, results, registry, settingsApplied, settingsBackup, changed }
   }
 
+  /** Directory holding this profile's launch records. */
+  function runStateDirectory() {
+    const dshHome = typeof environment.DSH_HOME === 'string' && environment.DSH_HOME !== ''
+      ? environment.DSH_HOME
+      : join(home, '.dsh')
+    return join(dshHome, 'remote-dsh', 'run')
+  }
+
+  /**
+   * Read every launch record on a host, keeping only live processes.
+   * @param {string} rawHost - SSH destination.
+   */
+  async function remoteSessions(rawHost) {
+    const host = requireHost(rawHost)
+    const probed = await probeDsh(host)
+    if (probed.sshError !== undefined) throw new Error(`SSH to ${host} failed: ${probed.sshError}`)
+    const prefix = probed.prefix ?? 'bash -lc'
+    const script = 'd="$HOME/.dsh/remote-dsh/run"; if [ -d "$d" ]; then for f in "$d"/*.json; do if [ -f "$f" ]; then cat "$f" && printf "\\n"; fi; done; fi'
+    const result = await runSsh(host, remoteCommand(prefix, script), { timeoutMs: 30_000 })
+    const records = parseRunRecords(result.stdout)
+    const pids = records.map((record) => record.pid)
+    const alive = new Set()
+    if (pids.length > 0) {
+      const check = await runSsh(host, remoteCommand(prefix, `for pid in ${pids.join(' ')}; do if kill -0 "$pid" 2>/dev/null; then echo "ALIVE $pid"; fi; done`), { timeoutMs: 30_000 })
+      for (const rawLine of String(check.stdout ?? '').split('\n')) {
+        const match = /^ALIVE (\d+)$/u.exec(rawLine.trim())
+        if (match !== null) alive.add(Number(match[1]))
+      }
+    }
+    return records
+      .filter((record) => alive.has(record.pid))
+      .map((record) => ({
+        pid: record.pid,
+        port: Number(record.port) || null,
+        url: typeof record.url === 'string' ? record.url : '',
+        startedAt: Number(record.startedAt) || null,
+        ssh: record.ssh === true,
+        persistent: record.persistent === true,
+        hostname: typeof record.hostname === 'string' ? record.hostname : '',
+        profile: typeof record.profile === 'string' ? record.profile : '',
+      }))
+  }
+
+  /**
+   * List a host's live sessions without their launch tokens.
+   * @param {string} host - SSH destination.
+   */
+  async function listRemoteSessions(rawHost) {
+    const host = requireHost(rawHost)
+    const sessions = await remoteSessions(host)
+    return {
+      host,
+      sessions: sessions.map((session) => ({
+        pid: session.pid,
+        port: session.port,
+        startedAt: session.startedAt,
+        ssh: session.ssh,
+        persistent: session.persistent,
+        hostname: session.hostname,
+      })),
+      attached: [...attachedSessions.values()]
+        .filter((session) => session.host === host)
+        .map((session) => ({ host, pid: session.attachedPid, url: session.url, localPort: session.localPort })),
+    }
+  }
+
+  /**
+   * Tunnel to an already-running session on a host.
+   * @param {string} rawHost - SSH destination.
+   * @param {number} pid - the target process id.
+   */
+  async function attachRemoteSession(rawHost, pid) {
+    const host = requireHost(rawHost)
+    if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error('Choose a running session to attach to.')
+    const sessions = await remoteSessions(host)
+    const target = sessions.find((session) => session.pid === pid)
+    if (target === undefined) throw new Error('That session is no longer running.')
+    let token = ''
+    try {
+      token = new URL(target.url).searchParams.get('token') ?? ''
+    } catch {
+      token = ''
+    }
+    if (token === '') throw new Error('That session did not publish a launch token.')
+    const localPort = await freePort(DEFAULT_PORT_START)
+    const local = await localVersion()
+    const session = {
+      host,
+      state: 'connected',
+      localPort,
+      remotePort: target.port,
+      url: undefined,
+      remoteVersion: null,
+      localVersion: local.version,
+      startedAt: target.startedAt ?? Date.now(),
+      stderr: '',
+      tunnel: undefined,
+      remoteChild: undefined,
+      error: undefined,
+      attachedPid: pid,
+    }
+    session.tunnel = await startTunnel(host, localPort, target.port, session)
+    session.url = `http://127.0.0.1:${String(localPort)}/?token=${token}`
+    attachedSessions.set(`${host}:${pid}`, session)
+    return { host, pid, url: session.url, localPort, remotePort: target.port }
+  }
+
+  /**
+   * Kill one published session on a host and drop a tunnel to it.
+   * @param {string} rawHost - SSH destination.
+   * @param {number} pid - the target process id.
+   */
+  async function killRemoteSession(rawHost, pid) {
+    const host = requireHost(rawHost)
+    if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error('Choose a running session to kill.')
+    const probed = await probeDsh(host)
+    if (probed.sshError !== undefined) throw new Error(`SSH to ${host} failed: ${probed.sshError}`)
+    const prefix = probed.prefix ?? 'bash -lc'
+    const result = await runSsh(
+      host,
+      remoteCommand(prefix, `kill ${String(pid)} 2>/dev/null; rm -f "$HOME/.dsh/remote-dsh/run/${String(pid)}.json"; echo KILLED`),
+      { timeoutMs: 30_000 },
+    )
+    if (result.code !== 0) throw new Error(`Could not kill session ${String(pid)} on ${host}: ${errorDetail(result.stderr || result.stdout)}`)
+    const key = `${host}:${pid}`
+    const session = attachedSessions.get(key)
+    if (session !== undefined) {
+      await killSession(session)
+      attachedSessions.delete(key)
+    }
+    return { host, pid }
+  }
+
   /**
    * Star or unstar one host.
    * @param {string} rawHost - SSH destination.
@@ -1617,7 +1780,7 @@ export function createEngine(options = {}) {
       }),
       saved,
       favorites: state.favorites,
-      capabilities: ['installDetection', 'killAll', 'favorites', 'syncGit', 'syncInstall', 'sessionStatus'],
+      capabilities: ['installDetection', 'killAll', 'favorites', 'syncGit', 'syncInstall', 'sessionStatus', 'sessions', 'detach'],
       sshConfig: { path: config.path, ...(config.error === undefined ? {} : { error: config.error }) },
     }
   }
@@ -2350,6 +2513,10 @@ export function createEngine(options = {}) {
     exportSyncBundle,
     syncInstall,
     syncPull,
+    remoteSessions,
+    listRemoteSessions,
+    attachRemoteSession,
+    killRemoteSession,
     remember,
     forget,
     updateRemote,
@@ -2390,6 +2557,28 @@ export function apply(ctx) {
     void engine.dispose()
   }, 'remote-dsh: ssh and tunnel children')
 
+  const runRecordPath = join(harnessHome(), 'remote-dsh', 'run', `${process.pid}.json`)
+  let runRecordTimer
+  let runRecordStopped = false
+  async function publishRunRecord() {
+    if (runRecordStopped) return
+    try {
+      const origin = ctx.webServer.getOrigin()
+      const url = ctx.connection.authenticatedUrl(origin)
+      const snap = sessionSnapshot(origin)
+      await mkdir(dirname(runRecordPath), { recursive: true, mode: 0o700 })
+      await writeFile(runRecordPath, `${JSON.stringify({ ...snap, url })}\n`, { mode: 0o600 })
+    } catch {
+      if (!runRecordStopped) runRecordTimer = setTimeout(() => { void publishRunRecord() }, 1_000)
+    }
+  }
+  void publishRunRecord()
+  ctx.effect(() => () => {
+    runRecordStopped = true
+    clearTimeout(runRecordTimer)
+    void unlink(runRecordPath).catch(() => {})
+  }, 'remote-dsh: launch record')
+
   ctx.effect(() => ctx.webServer.register({
     kind: 'prefix',
     path: ROUTE_PREFIX,
@@ -2420,6 +2609,53 @@ export function apply(ctx) {
         const action = pathname.startsWith(`${ROUTE_PREFIX}/`) ? pathname.slice(ROUTE_PREFIX.length + 1) : ''
         const body = await readJson(request)
         switch (action) {
+          case 'sessions':
+            write(200, { ok: true, ...(await engine.listRemoteSessions(String(body.host ?? ''))) })
+            return
+          case 'attachSession':
+            write(200, { ok: true, ...(await engine.attachRemoteSession(String(body.host ?? ''), Number(body.pid))) })
+            return
+          case 'killSession':
+            write(200, { ok: true, ...(await engine.killRemoteSession(String(body.host ?? ''), Number(body.pid))) })
+            return
+          case 'detach': {
+            if (body.confirm !== true) {
+              write(400, { ok: false, error: 'Pass confirm: true to detach this session.' })
+              return
+            }
+            let origin = null
+            try {
+              origin = ctx.webServer.getOrigin()
+            } catch {
+              origin = null
+            }
+            const snap = sessionSnapshot(origin)
+            if (snap.persistent) {
+              write(409, { ok: false, error: 'This session is already detached.' })
+              return
+            }
+            if (snap.port === '') {
+              write(409, { ok: false, error: 'The listener has no port yet; try again in a moment.' })
+              return
+            }
+            const logDirectory = join(harnessHome(), 'remote-dsh', 'logs')
+            await mkdir(logDirectory, { recursive: true })
+            const logFile = join(logDirectory, `detach-${snap.port}.log`)
+            const script = process.argv[1]
+            const command = [
+              `while kill -0 ${String(process.pid)} 2>/dev/null; do sleep 0.3; done`,
+              'n=0',
+              `while [ $n -lt 90 ]; do ${shellQuote(process.execPath)} ${shellQuote(script)} --profile ${shellQuote(snap.profile)} --no-open --port ${snap.port} >> ${shellQuote(logFile)} 2>&1 && exit 0; n=$((n+1)); sleep 1; done`,
+            ].join('; ')
+            const child = nodeSpawn('/bin/sh', ['-c', command], { detached: true, stdio: 'ignore', env: process.env })
+            child.unref()
+            write(200, { ok: true, detaching: true, log: logFile })
+            void unlink(runRecordPath).catch(() => {})
+            setTimeout(() => {
+              process.exit(0)
+            }, 1_200)
+            return
+          }
           case 'hosts':
             write(200, { ok: true, ...(await engine.hosts()) })
             return

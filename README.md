@@ -34,6 +34,22 @@ Expand a host card and the **Sync plugins to `<host>`** block sits right below i
 - A plugin that has entries in the settings patch shows an **options** checkbox; uncheck it to keep the other machine's own entries for that plugin (for example a different theme) instead of overwriting them.
 - **Export bundle** writes the bundle to the folder shown under the button; **Sync to this host** exports and installs in one step for that machine.
 
+**Sessions on a host.** Every running Web Host publishes a launch record to
+`$DSH_HOME/remote-dsh/run/<pid>.json` (owner-only, 0600) with its port, start
+time, transport and launch URL. The host card reads that folder over SSH, keeps
+only live processes, and lists them with **attach** (opens a tunnel to that
+session with its recorded token) and **kill**. **Create a new session** is the
+existing **Connect** action; **kill all** stops every `--profile web` process on
+that machine.
+
+**Detach.** In a Web GUI that was started over SSH, the bottom-left bar reports
+`remote ephemeral session`. Choosing **detach** starts a detached successor that
+waits for the current process to exit and then relaunches the same profile on
+the same port in place; this tab reconnects automatically. After that the bar
+reads *session is detached, you can close the harness and it will still work*
+and offers **reattach**. Detach restarts the server, so any running turn ends;
+without detaching, killing `dsh` still kills the session (the default).
+
 **Pull from this host** is the other direction: it reads that machine's profile, matches its linked plugins to local checkouts by repository URL, fast-forwards the ones that are behind (a dirty local checkout is reported and left alone), clones any plugin that is not here into the pull folder, reports registry version differences, and — when the settings box is checked — merges that machine's patch into this one, keeping the local entries for any plugin whose options you unchecked.
 
 The install step:

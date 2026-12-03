@@ -57,6 +57,25 @@ The sync is incremental. A preflight reads the profile manifest, each repository
 
 **Pull from this host** reverses the direction. It reads the host profile, resolves each linked plugin's repository and current commit, and matches them to local checkouts by repository URL: an identical commit is reported unchanged, a fast-forwardable checkout is merged to the host commit, a checkout with uncommitted changes is reported as a conflict and left untouched, and a plugin that exists only on the host is cloned into the pull folder (`Documents_shared/Projects/Fun_projects/Deepseek_harness/Pulled` here, or `DSH_PULL_DIR`). Registry plugins are compared by version and only reported. With the settings box checked the host's patch is merged into the local one, preserving local entries for plugins whose options are unchecked, with a `.bak-pull` backup.
 
+**Session records and reattach.** Each Web Host writes
+`$DSH_HOME/remote-dsh/run/<pid>.json` once the listener origin and the
+connection's authenticated URL are available (retrying until then) and removes
+it on dispose. The file is mode 0600 because the URL embeds a launch token. The
+local plugin lists that directory over SSH, checks every pid with `kill -0`,
+and offers *attach* by opening a local tunnel to the recorded port and reusing
+the recorded token, so reattaching does not need a new token. Killing a session
+sends `kill <pid>` and removes its record.
+
+**Detach handover.** The detach route refuses when the process is already
+persistent ($TMUX, $INVOCATION_ID or ppid 1) and requires `confirm: true`. It
+spawns a detached `/bin/sh` that waits for the current pid to exit, then runs
+`node <cli> --profile <profile> --no-open --port <port>` in a retry loop
+redirected to `$DSH_HOME/remote-dsh/logs/detach-<port>.log`, and the current
+process exits after 1.2 s. The successor is reparented, so it reports itself as
+persistent, writes its own record, and serves the same origin; the page
+reconnects with the persisted cookie. The default stays ephemeral: without a
+detach, ending the process ends the session.
+
 If a clone fails for authentication, the result names it: **GitHub key is not present on `<host>`** (or not authorised for that repo), and the fix is a deploy key for the private repository, or an SSH key registered to the account on that machine.
 
 ## Agent tool

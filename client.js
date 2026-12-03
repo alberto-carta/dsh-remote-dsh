@@ -104,6 +104,23 @@ window.__ModuleLoader__.load({
       sessionPersistentHint: 'This process survives your terminal. pid {pid}, port {port}, started {started}.',
       sessionCopy: 'copy command',
       sessionCopied: 'copied',
+      sessionsTitle: 'Sessions on {host}',
+      sessionsRefresh: 'refresh',
+      sessionsEmpty: 'No running sessions on that machine.',
+      sessionsLoading: 'Reading sessions…',
+      sessionsAttach: 'attach',
+      sessionsKill: 'kill',
+      sessionsStarted: 'started {when}',
+      sessionsEphemeralTag: 'ephemeral',
+      sessionsPersistentTag: 'detached',
+      sessionAttachOpened: 'Attached. Open {url}',
+      sessionKillError: 'Could not kill that session: {error}',
+      sessionDetachedMessage: 'session is detached, you can close the harness and it will still work',
+      sessionReattach: 'reattach',
+      sessionDetachConfirm: 'Detach this session? The server restarts in place, this tab reconnects, and any running turn ends.',
+      sessionDetachNow: 'detach now',
+      sessionDetaching: 'detaching… the page will reconnect',
+      sessionDetachError: 'Could not detach: {error}',
       lead: 'The list below comes from your ~/.ssh/config, and you can add any other SSH destination here.',
       hostsTitle: 'Remote computers',
       hostLabel: 'SSH destination',
@@ -259,6 +276,23 @@ window.__ModuleLoader__.load({
       sessionPersistentHint: '此进程不依赖终端。pid {pid}，端口 {port}，启动于 {started}。',
       sessionCopy: '复制命令',
       sessionCopied: '已复制',
+      sessionsTitle: '{host} 上的会话',
+      sessionsRefresh: '刷新',
+      sessionsEmpty: '那台机器上没有运行中的会话。',
+      sessionsLoading: '正在读取会话…',
+      sessionsAttach: '附加',
+      sessionsKill: '终止',
+      sessionsStarted: '启动于 {when}',
+      sessionsEphemeralTag: '临时',
+      sessionsPersistentTag: '已分离',
+      sessionAttachOpened: '已附加。打开 {url}',
+      sessionKillError: '无法终止该会话：{error}',
+      sessionDetachedMessage: '会话已分离，你可以关闭 harness，它仍会继续运行',
+      sessionReattach: '重新附加',
+      sessionDetachConfirm: '分离此会话？服务器会原地重启，此标签页会重新连接，正在运行的回合会结束。',
+      sessionDetachNow: '立即分离',
+      sessionDetaching: '正在分离…页面将重新连接',
+      sessionDetachError: '无法分离：{error}',
       lead: '下面的列表来自你的 ~/.ssh/config，也可以在这里添加其他 SSH 目标。',
       hostsTitle: '远程计算机',
       hostLabel: 'SSH 目标',
@@ -520,6 +554,7 @@ window.__ModuleLoader__.load({
         background: 'var(--dsw-alias-bg-overlay)', fontSize: '11px', lineHeight: '16px',
       },
       sessionHint: { margin: 0, color: 'var(--dsw-alias-label-secondary)' },
+      sessionError: { margin: 0, color: 'var(--dsw-alias-state-error-primary)' },
       sessionCommand: {
         margin: 0, fontFamily: MONO_FONT, fontSize: '11px', lineHeight: '16px',
         color: 'var(--dsw-alias-label-primary)', wordBreak: 'break-all', userSelect: 'text',
@@ -867,6 +902,9 @@ window.__ModuleLoader__.load({
       const [notices, setNotices] = React.useState({})
       const [confirmingLocal, setConfirmingLocal] = React.useState({})
       const [confirmKill, setConfirmKill] = React.useState({})
+      const [sessionLists, setSessionLists] = React.useState({})
+      const [sessionBusy, setSessionBusy] = React.useState({})
+      const [attachNotice, setAttachNotice] = React.useState(null)
       const [favoriteBusy, setFavoriteBusy] = React.useState({})
       const [syncInfo, setSyncInfo] = React.useState(null)
       const [syncDir, setSyncDir] = React.useState('')
@@ -1082,10 +1120,67 @@ window.__ModuleLoader__.load({
         void checkHost(row.host)
       }
 
+      const loadSessions = async (host) => {
+        setSessionLists((previous) => ({ ...previous, [host]: { ...(previous[host] ?? {}), loading: true, error: '' } }))
+        try {
+          const data = await post('sessions', { host })
+          setSessionLists((previous) => ({
+            ...previous,
+            [host]: {
+              loading: false,
+              error: '',
+              sessions: Array.isArray(data.sessions) ? data.sessions : [],
+              attached: Array.isArray(data.attached) ? data.attached : [],
+            },
+          }))
+        } catch (error) {
+          setSessionLists((previous) => ({
+            ...previous,
+            [host]: { loading: false, error: errorMessage(error) || t('unknownError'), sessions: [], attached: [] },
+          }))
+        }
+      }
+
+      const attachToSession = async (host, pid) => {
+        setSessionBusy((previous) => ({ ...previous, [host]: true }))
+        setAttachNotice(null)
+        try {
+          const data = await post('attachSession', { host, pid })
+          setAttachNotice({ host, url: String(data.url ?? '') })
+          if (mountedRef.current && data.url) {
+            try {
+              window.open(String(data.url), '_blank', 'noopener,noreferrer')
+            } catch {
+              // The URL is shown inline when the popup is blocked.
+            }
+          }
+          void loadSessions(host)
+        } catch (error) {
+          setHostError(host, errorMessage(error) || t('unknownError'))
+        } finally {
+          setSessionBusy((previous) => ({ ...previous, [host]: false }))
+        }
+      }
+
+      const killSessionAt = async (host, pid) => {
+        setSessionBusy((previous) => ({ ...previous, [host]: true }))
+        try {
+          await post('killSession', { host, pid })
+          void loadSessions(host)
+        } catch (error) {
+          setHostError(host, t('sessionKillError', { error: errorMessage(error) || t('unknownError') }))
+        } finally {
+          setSessionBusy((previous) => ({ ...previous, [host]: false }))
+        }
+      }
+
       const toggleCard = (row) => {
         const open = expanded[row.host] === true
         setExpanded((previous) => ({ ...previous, [row.host]: !open }))
-        if (!open) ensureChecked(row)
+        if (!open) {
+          ensureChecked(row)
+          void loadSessions(row.host)
+        }
       }
 
       const connectHost = (host) => runHostAction(host, 'connect', async () => {
@@ -1430,6 +1525,53 @@ window.__ModuleLoader__.load({
       }
 
       /** The per-host sync block, shown under the action row of an expanded card. */
+      const renderSessions = (row) => {
+        if (row.sshOk === false) return null
+        const list = sessionLists[row.host]
+        const busy = sessionBusy[row.host] === true
+        const notice = attachNotice !== null && attachNotice.host === row.host ? attachNotice : null
+        return h('div', { style: styles.syncBox },
+          h('div', { style: styles.syncHeader },
+            h('span', { style: styles.syncTitle }, t('sessionsTitle', { host: row.host })),
+            h('button', {
+              type: 'button',
+              style: styles.quiet,
+              disabled: busy,
+              onClick: () => {
+                void loadSessions(row.host)
+              },
+            }, t('sessionsRefresh'))),
+          list === undefined || list.loading === true
+            ? h('p', { style: styles.meta }, t('sessionsLoading'))
+            : list.error !== ''
+              ? h('p', { style: styles.alert }, list.error)
+              : list.sessions.length === 0
+                ? h('p', { style: styles.meta }, t('sessionsEmpty'))
+                : h('div', { style: styles.checkList },
+                  list.sessions.map((entry) => h('div', { key: `s:${String(entry.pid)}`, style: styles.checkRow },
+                    h('span', { style: styles.checkLabel }, `pid ${String(entry.pid)}`),
+                    h('span', { style: styles.checkMeta }, `${entry.port === null || entry.port === undefined ? '' : `:${String(entry.port)} · `}${entry.persistent === true ? t('sessionsPersistentTag') : t('sessionsEphemeralTag')}${typeof entry.startedAt === 'number' ? ` · ${new Date(entry.startedAt).toLocaleTimeString()}` : ''}`),
+                    h('span', { style: styles.spacer }),
+                    h('button', {
+                      type: 'button',
+                      style: styles.button,
+                      disabled: busy,
+                      onClick: () => { void attachToSession(row.host, Number(entry.pid)) },
+                    }, t('sessionsAttach')),
+                    h('button', {
+                      type: 'button',
+                      style: styles.quietDanger,
+                      disabled: busy,
+                      onClick: () => { void killSessionAt(row.host, Number(entry.pid)) },
+                    }, t('sessionsKill'))))),
+          notice !== null
+            ? h('p', { style: styles.meta },
+              t('sessionAttachOpened', { url: notice.url }),
+              ' ',
+              h('a', { href: notice.url, target: '_blank', rel: 'noreferrer', style: { color: 'var(--dsw-alias-brand-primary)' } }, notice.url))
+            : null)
+      }
+
       const renderSyncToHost = (row) => {
         if (!syncCapable) return null
         const busy = syncInstallBusy && syncInstallHost === row.host
@@ -1733,6 +1875,7 @@ window.__ModuleLoader__.load({
                 },
               }, busyAction === 'forget' ? t('forgetting') : t('forget'))
               : null),
+          renderSessions(row),
           renderSyncToHost(row),
           confirming
             ? h('div', { style: styles.confirm },
@@ -2073,6 +2216,8 @@ window.__ModuleLoader__.load({
         const [session, setSession] = React.useState(null)
         const [open, setOpen] = React.useState(false)
         const [copied, setCopied] = React.useState(false)
+        const [detaching, setDetaching] = React.useState(false)
+        const [error, setError] = React.useState('')
         React.useEffect(() => {
           let live = true
           const load = async () => {
@@ -2091,12 +2236,12 @@ window.__ModuleLoader__.load({
             }
           }
           void load()
-          const timer = window.setInterval(() => { void load() }, 60_000)
+          const timer = window.setInterval(() => { void load() }, detaching ? 2_000 : 60_000)
           return () => {
             live = false
             window.clearInterval(timer)
           }
-        }, [])
+        }, [detaching])
         if (session === null || session.launchedThroughSsh !== true) return null
         const persistent = session.persistent === true
         const transport = session.systemd === true ? 'systemd' : session.tmux === true ? 'tmux' : t('sessionDetachedLabel')
@@ -2106,6 +2251,31 @@ window.__ModuleLoader__.load({
             window.setTimeout(() => { setCopied(false) }, 1_500)
           }).catch(() => {})
         }
+        const detachNow = async () => {
+          setError('')
+          setDetaching(true)
+          try {
+            const response = await fetch('/remote-dsh/api/detach', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json', accept: 'application/json' },
+              body: JSON.stringify({ confirm: true }),
+            })
+            const data = await response.json().catch(() => null)
+            if (response.ok !== true || data === null || data.ok !== true) {
+              throw new Error(String(data?.error ?? `HTTP ${String(response.status)}`))
+            }
+            setOpen(false)
+            window.setTimeout(() => {
+              window.location.replace('/')
+            }, 6_000)
+          } catch (caught) {
+            setDetaching(false)
+            setError(t('sessionDetachError', { error: String(caught?.message ?? caught) }))
+          }
+        }
+        const details = () => {
+          setOpen((value) => value !== true)
+        }
         return h('div', { style: styles.sessionWrap },
           open ? h('div', { style: styles.sessionPanel },
             h('p', { style: styles.sessionHint }, persistent
@@ -2114,24 +2284,40 @@ window.__ModuleLoader__.load({
                 port: String(session.port ?? ''),
                 started: new Date(Number(session.startedAt) || Date.now()).toLocaleString(),
               })
-              : t('sessionCommandHint')),
+              : t('sessionDetachConfirm')),
             !persistent ? h('p', { style: styles.sessionCommand }, String(session.detachCommand ?? '')) : null,
-            !persistent ? h('div', null,
+            !persistent ? h('div', { style: styles.actions },
+              h('button', {
+                type: 'button', style: styles.sessionAction,
+                onClick: () => { setOpen(false) },
+              }, t('cancel')),
+              h('button', {
+                type: 'button', style: styles.sessionAction,
+                disabled: detaching,
+                onClick: () => { void detachNow() },
+              }, detaching ? t('sessionDetaching') : t('sessionDetachNow')),
               h('button', {
                 type: 'button', style: styles.sessionAction,
                 onClick: () => { copyCommand() },
-              }, copied ? t('sessionCopied') : t('sessionCopy'))) : null) : null,
+              }, copied ? t('sessionCopied') : t('sessionCopy'))) : null,
+            error !== '' ? h('p', { style: styles.sessionError, role: 'alert' }, error) : null) : null,
           h('div', { style: styles.sessionBar },
             h('span', {
               style: { ...styles.sessionDot, background: persistent ? 'var(--dsw-alias-state-success-primary)' : 'var(--dsw-alias-state-warn-primary)' },
               'aria-hidden': 'true',
             }),
             h('span', { style: styles.sessionText }, persistent
-              ? t('sessionPersistent', { transport })
+              ? t('sessionDetachedMessage')
               : t('sessionEphemeral')),
+            persistent
+              ? h('button', {
+                type: 'button', style: styles.sessionAction,
+                onClick: () => { window.location.replace('/') },
+              }, t('sessionReattach'))
+              : null,
             h('button', {
               type: 'button', style: styles.sessionAction,
-              onClick: () => { setOpen((value) => value !== true) },
+              onClick: () => { details() },
             }, persistent ? t('sessionDetails') : t('sessionDetach'))))
       }
     }

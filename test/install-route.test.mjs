@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { classifyInstallation, createEngine, sessionSnapshot } from '../index.js'
+import { classifyInstallation, createEngine, parseRunRecords, sessionSnapshot } from '../index.js'
 
 /** A spawn stand-in that answers ssh/npm calls from a scripted responder. */
 function fakeSpawn(responder) {
@@ -113,4 +113,15 @@ test('sessionSnapshot reports SSH launches and persistent transports', () => {
   const systemd = sessionSnapshot('http://127.0.0.1:3080', { INVOCATION_ID: 'abc' })
   assert.equal(systemd.persistent, true)
   assert.equal(systemd.systemd, true)
+})
+
+test('launch records parse one-line JSON and ignore foreign lines', () => {
+  const records = parseRunRecords([
+    JSON.stringify({ pid: 4123, port: 3080, url: 'http://127.0.0.1:3080/?token=secret', persistent: false }),
+    'garbage',
+    JSON.stringify({ pid: 0, port: 3180 }),
+  ].join('\n'))
+  assert.equal(records.length, 1)
+  assert.equal(records[0].pid, 4123)
+  assert.equal(records[0].port, 3080)
 })

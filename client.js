@@ -54,6 +54,7 @@ window.__ModuleLoader__.load({
       pullDone: 'Pulled from {host}:',
       pullUnchanged: 'already up to date',
       pullUpdated: 'updated {from} → {to}',
+      pullAhead: 'local is ahead ({local} vs {remote}) — push it with Sync to this host',
       pullCloned: 'cloned to {path} (install it from Plugins → Add plugin)',
       pullConflict: 'conflict: {reason}',
       pullRegistry: 'registry: {name} is {local} here, {remote} there',
@@ -198,6 +199,7 @@ window.__ModuleLoader__.load({
       pullDone: '已从 {host} 拉取：',
       pullUnchanged: '已是最新',
       pullUpdated: '已更新 {from} → {to}',
+      pullAhead: '本地更新（{local} 对 {remote}）——请用“同步到此主机”推送',
       pullCloned: '已克隆到 {path}（请在 插件 → 添加插件 中安装）',
       pullConflict: '冲突：{reason}',
       pullRegistry: '市场插件：{name} 本地 {local}，远端 {remote}',
@@ -1358,6 +1360,12 @@ window.__ModuleLoader__.load({
           return t('pullUpdated', {
             from: String(entry.from ?? '').slice(0, 8),
             to: String(entry.to ?? '').slice(0, 8),
+          })
+        }
+        if (entry.status === 'ahead') {
+          return t('pullAhead', {
+            local: String(entry.local ?? '').slice(0, 8),
+            remote: String(entry.remote ?? '').slice(0, 8),
           })
         }
         if (entry.status === 'cloned') return t('pullCloned', { path: String(entry.path ?? '') })

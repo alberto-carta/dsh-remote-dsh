@@ -1150,9 +1150,26 @@ export function createEngine(options = {}) {
         continue
       }
       if (entry.action === 'update') {
-        const fetched = await runCommand('git', ['-C', entry.local.path, 'fetch', '--quiet', 'origin'], { timeoutMs: 180_000 })
-        if (fetched.code !== 0) {
-          results.push({ name: entry.name, ok: false, status: 'error', error: errorDetail(fetched.stderr) })
+        const has = async () => (await runCommand('git', ['-C', entry.local.path, 'cat-file', '-e', `${entry.remote.head}^{commit}`], { timeoutMs: 30_000 })).code === 0
+        if (!(await has())) {
+          await runCommand('git', ['-C', entry.local.path, 'fetch', '--quiet', 'origin'], { timeoutMs: 180_000 })
+        }
+        if (!(await has()) && entry.remote.path !== '' && !/\s/u.test(entry.remote.path)) {
+          // The commit may exist only on that machine; fetch it straight over SSH.
+          await runCommand('git', ['-C', entry.local.path, 'fetch', '--quiet', `${host}:${entry.remote.path}`, 'HEAD'], { timeoutMs: 300_000 })
+        }
+        if (!(await has())) {
+          results.push({ name: entry.name, ok: false, status: 'error', error: 'could not fetch the remote commit from that machine or its origin' })
+          continue
+        }
+        const remoteIsAncestor = (await runCommand('git', ['-C', entry.local.path, 'merge-base', '--is-ancestor', entry.remote.head, entry.local.commit], { timeoutMs: 30_000 })).code === 0
+        const localIsAncestor = (await runCommand('git', ['-C', entry.local.path, 'merge-base', '--is-ancestor', entry.local.commit, entry.remote.head], { timeoutMs: 30_000 })).code === 0
+        if (remoteIsAncestor && !localIsAncestor) {
+          results.push({ name: entry.name, ok: true, status: 'ahead', local: entry.local.commit, remote: entry.remote.head })
+          continue
+        }
+        if (!localIsAncestor) {
+          results.push({ name: entry.name, ok: false, status: 'conflict', error: 'the two histories have diverged' })
           continue
         }
         const merged = await runCommand('git', ['-C', entry.local.path, 'merge', '--ff-only', entry.remote.head], { timeoutMs: 180_000 })
@@ -1169,10 +1186,19 @@ export function createEngine(options = {}) {
         results.push({ name: entry.name, ok: false, status: 'conflict', error: `target already exists at ${destination}` })
         continue
       }
-      const cloned = await runCommand('git', ['clone', '--quiet', entry.remote.repo, destination], { timeoutMs: 600_000, cwd: home })
+      const source = entry.remote.path !== '' && !/\s/u.test(entry.remote.path) ? `${host}:${entry.remote.path}` : entry.remote.repo
+      if (source === '') {
+        results.push({ name: entry.name, ok: false, status: 'conflict', error: 'that plugin is not in a git repository' })
+        continue
+      }
+      await mkdir(pullRoot, { recursive: true })
+      const cloned = await runCommand('git', ['clone', '--quiet', source, destination], { timeoutMs: 600_000, cwd: home })
       if (cloned.code !== 0) {
         results.push({ name: entry.name, ok: false, status: 'error', error: errorDetail(cloned.stderr) })
         continue
+      }
+      if (entry.remote.repo !== '') {
+        await runCommand('git', ['-C', destination, 'remote', 'set-url', 'origin', entry.remote.repo], { timeoutMs: 30_000 })
       }
       changed = true
       results.push({ name: entry.name, ok: true, status: 'cloned', path: destination })

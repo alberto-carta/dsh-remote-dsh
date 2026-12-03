@@ -62,7 +62,8 @@ test('syncInventory classifies git, local and registry plugins', async () => {
     const beta = inventory.homebrewed.find((plugin) => plugin.name === '@local/beta')
     assert.equal(beta?.kind, 'local')
     assert.equal(beta?.repo, null)
-    assert.deepEqual(inventory.web, [{ name: 'web-plugin', version: '0.9.1' }])
+    assert.equal(inventory.web[0]?.name, 'web-plugin')
+    assert.equal(inventory.web[0]?.version, '0.9.1')
     await engine.dispose()
   } finally {
     await rm(root, { recursive: true, force: true })

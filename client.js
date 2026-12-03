@@ -45,6 +45,8 @@ window.__ModuleLoader__.load({
       syncDone: 'Exported to {dir}',
       syncCounts: 'Copied {plugins} homebrewed plugin(s); {web} registry plugin(s) recorded.',
       syncNote: 'Credentials, .env files, session logs, and storage are never exported.',
+      syncOptions: 'options',
+      syncOptionsHint: 'Sync this plugin settings entries with it. Uncheck to keep the other machine own options (for example a different theme).',
       syncToHostTitle: 'Sync plugins to {host}',
       syncToHost: 'Sync to this host',
       syncingHost: 'Syncing…',
@@ -175,6 +177,8 @@ window.__ModuleLoader__.load({
       syncDone: '已导出到 {dir}',
       syncCounts: '已复制 {plugins} 个自制插件；记录 {web} 个市场插件。',
       syncNote: '凭据、.env 文件、会话日志和存储不会被导出。',
+      syncOptions: '选项',
+      syncOptionsHint: '连同该插件的设置条目一起同步。取消勾选可保留另一台机器自己的选项（例如不同的主题）。',
       syncToHostTitle: '同步插件到 {host}',
       syncToHost: '同步到此主机',
       syncingHost: '同步中…',
@@ -432,8 +436,16 @@ window.__ModuleLoader__.load({
       },
       checkRow: {
         display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px', lineHeight: '18px',
-        padding: '2px 0', cursor: 'pointer', color: 'var(--dsw-alias-label-primary)',
+        padding: '2px 0', color: 'var(--dsw-alias-label-primary)',
       },
+      checkMain: {
+        display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', flex: '0 0 auto',
+      },
+      optionRow: {
+        display: 'flex', alignItems: 'center', gap: '4px', cursor: 'pointer', flex: '0 0 auto',
+        color: 'var(--dsw-alias-label-secondary)', fontSize: '11px', lineHeight: '16px',
+      },
+      optionLabel: { fontSize: '11px', lineHeight: '16px' },
       checkLabel: { flex: '0 0 auto', fontWeight: 500 },
       checkMeta: {
         flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis',
@@ -791,6 +803,7 @@ window.__ModuleLoader__.load({
       const [syncPlugins, setSyncPlugins] = React.useState([])
       const [syncRegistry, setSyncRegistry] = React.useState([])
       const [syncSettings, setSyncSettings] = React.useState(true)
+      const [syncWithoutOptions, setSyncWithoutOptions] = React.useState([])
       const [syncInstallHost, setSyncInstallHost] = React.useState('')
       const [syncInstallBusy, setSyncInstallBusy] = React.useState(false)
       const [syncInstallResult, setSyncInstallResult] = React.useState(null)
@@ -841,6 +854,7 @@ window.__ModuleLoader__.load({
                   ? inventory.homebrewed.filter((plugin) => plugin.kind === 'git').map((plugin) => plugin.name)
                   : [])
                 setSyncRegistry(Array.isArray(inventory.web) ? inventory.web.map((plugin) => plugin.name) : [])
+                setSyncWithoutOptions([])
               }
             }).catch(() => {
               syncInfoRef.current = null
@@ -1138,6 +1152,7 @@ window.__ModuleLoader__.load({
             plugins: syncPlugins,
             registry: syncRegistry,
             settings: syncSettings === true,
+            withoutOptions: syncWithoutOptions,
           })
           if (typeof exported.dir === 'string' && exported.dir !== '') setSyncDir(exported.dir)
           setSyncResult({
@@ -1151,6 +1166,7 @@ window.__ModuleLoader__.load({
             plugins: syncPlugins,
             registry: syncRegistry,
             settings: syncSettings === true,
+            withoutOptions: syncWithoutOptions,
           })
           setSyncInstallResult({
             host: String(data.host ?? host),
@@ -1171,6 +1187,12 @@ window.__ModuleLoader__.load({
         setList(list.includes(name) ? list.filter((entry) => entry !== name) : [...list, name])
       }
 
+      const toggleOption = (name) => {
+        setSyncWithoutOptions((previous) => (previous.includes(name)
+          ? previous.filter((entry) => entry !== name)
+          : [...previous, name]))
+      }
+
       const exportSync = async () => {
         if (syncBusy) return
         if (syncPlugins.length === 0 && syncRegistry.length === 0 && syncSettings !== true) {
@@ -1186,6 +1208,7 @@ window.__ModuleLoader__.load({
             plugins: syncPlugins,
             registry: syncRegistry,
             settings: syncSettings === true,
+            withoutOptions: syncWithoutOptions,
           })
           setSyncResult({
             dir: String(data.dir ?? syncDir),
@@ -1804,18 +1827,31 @@ window.__ModuleLoader__.load({
           }, t('syncNone'))),
         entries.length === 0
           ? h('p', { style: styles.meta }, t('syncEmpty'))
-          : entries.map((entry) => h('label', { key: entry.name, style: styles.checkRow },
-            h('input', {
-              type: 'checkbox',
-              checked: selectable(entry) && selected.includes(entry.name),
-              disabled: syncBusy || !selectable(entry),
-              style: { accentColor: 'var(--dsw-alias-brand-primary)' },
-              onChange: () => {
-                toggleName(selected, setSelected, entry.name)
-              },
-            }),
-            h('span', { style: styles.checkLabel }, entry.name),
-            h('span', { style: styles.checkMeta }, describe(entry)))),
+          : entries.map((entry) => h('div', { key: entry.name, style: styles.checkRow },
+            h('label', { style: styles.checkMain },
+              h('input', {
+                type: 'checkbox',
+                checked: selectable(entry) && selected.includes(entry.name),
+                disabled: syncBusy || !selectable(entry),
+                style: { accentColor: 'var(--dsw-alias-brand-primary)' },
+                onChange: () => {
+                  toggleName(selected, setSelected, entry.name)
+                },
+              }),
+              h('span', { style: styles.checkLabel }, entry.name)),
+            h('span', { style: styles.checkMeta }, describe(entry)),
+            entry.hasOptions === true
+              ? h('label', { style: styles.optionRow, title: t('syncOptionsHint') },
+                h('input', {
+                  type: 'checkbox',
+                  checked: !syncWithoutOptions.includes(entry.name),
+                  disabled: syncBusy || syncInstallBusy,
+                  style: { accentColor: 'var(--dsw-alias-brand-primary)' },
+                  onChange: () => {
+                    toggleOption(entry.name)
+                  },
+                }),
+                h('span', { style: styles.optionLabel }, t('syncOptions'))) : null)),
         note === '' ? null : h('p', { style: styles.meta }, note))
       }
 

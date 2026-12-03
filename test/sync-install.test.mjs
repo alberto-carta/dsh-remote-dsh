@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createEngine } from '../index.js'
@@ -26,8 +27,8 @@ function fakeSpawn(responder) {
     child.stdin.end = (data) => {
       inputs.push(String(data ?? ''))
     }
-    process.nextTick(() => {
-      const answer = responder(joined) ?? { code: 0, stdout: '' }
+    process.nextTick(async () => {
+      const answer = (await responder(joined)) ?? { code: 0, stdout: '' }
       if (answer.stdout) child.stdout.emit('data', Buffer.from(answer.stdout))
       if (answer.stderr) child.stderr.emit('data', Buffer.from(answer.stderr))
       child.emit('close', answer.code ?? 0)
@@ -151,6 +152,51 @@ test('syncInstall refuses a host without DSH or git', async () => {
     const second = createEngine({ spawn: noGit.spawn, env: {} })
     await assert.rejects(second.syncInstall('macstudio', { dir }), /git is not available on macstudio/)
     await second.dispose()
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('syncInstall skips plugins that are already installed at the exported commit', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'remote-dsh-install-'))
+  try {
+    const dir = await makeBundle(root, { withSettings: true })
+    const target = '/home/u/.dsh/remote-dsh/repos/local__alpha'
+    const commit = 'abc1234def5678'
+    const localHash = createHash('sha256')
+      .update(await readFile(join(dir, 'settings', 'cordis.patch.yml')))
+      .digest('hex')
+    const { spawn, calls } = fakeSpawn(async (joined) => {
+      if (joined.includes('dsh --version')) return { code: 0, stdout: '0.2.2-rc.5\n' }
+      if (joined.includes('git --version')) return { code: 0, stdout: 'git version 2.43.0\n' }
+      if (joined.includes('printf "%s" "$HOME"')) return { code: 0, stdout: '/home/u' }
+      if (joined.includes('cat ') && joined.includes('package.json')) {
+        return {
+          code: 0,
+          stdout: JSON.stringify({
+            dependencies: { '@local/alpha': `link:${target}`, 'web-plugin': '1.2.3' },
+            dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@local/alpha'] } },
+          }),
+        }
+      }
+      if (joined.includes('cat ') && joined.includes('cordis.patch.yml')) {
+        return { code: 0, stdout: await readFile(join(dir, 'settings', 'cordis.patch.yml'), 'utf8') }
+      }
+      if (joined.includes('for t in')) return { code: 0, stdout: `${commit} ${target}\n` }
+      if (joined.includes('shasum -a 256')) return { code: 0, stdout: `${localHash}\n` }
+      if (joined.includes('profiles/web')) return { code: 0, stdout: '/home/u/.dsh/profiles/web' }
+      return { code: 0, stdout: '' }
+    })
+    const engine = createEngine({ spawn, env: {} })
+    const result = await engine.syncInstall('macstudio', { dir })
+    assert.equal(result.restartRequired, false)
+    assert.deepEqual(result.bundlesUpdated, [])
+    assert.equal(result.installed.find((entry) => entry.name === '@local/alpha')?.unchanged, true)
+    assert.equal(result.installed.some((entry) => entry.kind === 'settings' && entry.unchanged === true), true)
+    const joined = calls.map((call) => call.joined).join('\n')
+    assert.equal(joined.includes('git clone'), false, 'no clone when the commit is already there')
+    assert.equal(joined.includes('dsh plugin --profile web add'), false, 'no reinstall when already installed')
+    await engine.dispose()
   } finally {
     await rm(root, { recursive: true, force: true })
   }

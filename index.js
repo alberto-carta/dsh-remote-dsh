@@ -24,6 +24,7 @@
  *
  * The engine below is exported so tests can drive it without a Cordis tree.
  */
+import { createHash } from 'node:crypto'
 import { spawn as nodeSpawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { cp, mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises'
@@ -242,6 +243,97 @@ function remoteCommand(prefix, script) {
 }
 
 /**
+ * Split a profile patch layer into its preamble and its top-level entries.
+ * @param {string} text - patch YAML.
+ * @returns {{ preamble: string, blocks: string[] }}
+ */
+export function splitPatch(text) {
+  const lines = String(text ?? '').replace(/\r\n?/gu, '\n').split('\n')
+  const preamble = []
+  const blocks = []
+  let current = null
+  for (const line of lines) {
+    if (/^- /u.test(line)) {
+      if (current !== null) blocks.push(current.join('\n'))
+      current = [line]
+    } else if (current !== null) {
+      current.push(line)
+    } else {
+      preamble.push(line)
+    }
+  }
+  if (current !== null) blocks.push(current.join('\n'))
+  return { preamble: preamble.join('\n'), blocks }
+}
+
+/**
+ * The plugin name one patch entry targets, read from its top-level `name:` line.
+ * @param {string} block - one patch entry.
+ * @returns {string | null}
+ */
+export function patchBlockName(block) {
+  for (const line of String(block).split('\n')) {
+    const match = /^\s{0,2}name:\s*(.+?)\s*$/u.exec(line)
+    if (match) return match[1].replace(/^['"]|['"]$/gu, '')
+  }
+  return null
+}
+
+/**
+ * Every plugin name a patch layer configures.
+ * @param {string} text - patch YAML.
+ */
+export function patchNames(text) {
+  return new Set(splitPatch(text).blocks.map((block) => patchBlockName(block)).filter((name) => name !== null))
+}
+
+/**
+ * Remove the entries that configure the named plugins, keeping every other
+ * entry and the preamble.
+ * @param {string} text - patch YAML.
+ * @param {readonly string[]} names - plugins whose options are not synced.
+ */
+export function filterPatch(text, names) {
+  const drop = new Set(names)
+  const { preamble, blocks } = splitPatch(text)
+  const kept = blocks.filter((block) => {
+    const name = patchBlockName(block)
+    return name === null || !drop.has(name)
+  })
+  const parts = [preamble.trimEnd(), ...kept.map((block) => block.trimEnd())].filter((part) => part.trim() !== '')
+  return `${parts.join('\n\n')}\n`
+}
+
+/**
+ * Merge two patch layers: entries for the synced plugins come from the local
+ * patch, while entries for every other plugin stay as the remote has them, so a
+ * per-machine theme or other preference survives a plugin sync.
+ * @param {string} localText - the bundle patch.
+ * @param {string} remoteText - the host's current patch.
+ * @param {readonly string[]} syncedNames - plugins whose options travel.
+ */
+export function mergePatches(localText, remoteText, syncedNames) {
+  const local = splitPatch(localText)
+  const remote = splitPatch(remoteText)
+  const synced = new Set(syncedNames)
+  const keptRemote = remote.blocks.filter((block) => {
+    const name = patchBlockName(block)
+    return name === null || !synced.has(name)
+  })
+  const localSynced = local.blocks.filter((block) => {
+    const name = patchBlockName(block)
+    return name !== null && synced.has(name)
+  })
+  const preamble = local.preamble.trim() !== '' ? local.preamble : remote.preamble
+  const parts = [
+    preamble.trimEnd(),
+    ...keptRemote.map((block) => block.trimEnd()),
+    ...localSynced.map((block) => block.trimEnd()),
+  ].filter((part) => part.trim() !== '')
+  return `${parts.join('\n\n')}\n`
+}
+
+/**
  * Build the engine over injectable process primitives, so tests can run it
  * without a Cordis Context.
  * @param {{
@@ -361,6 +453,14 @@ export function createEngine(options = {}) {
     }
     const dependencies = manifest?.dependencies ?? {}
     const bundles = Array.isArray(manifest?.dsh?.profile?.bundles) ? manifest.dsh.profile.bundles : []
+    const patchPath = join(profileDir, 'cordis.patch.yml')
+    let patchText = ''
+    try {
+      patchText = await readFile(patchPath, 'utf8')
+    } catch {
+      patchText = ''
+    }
+    const configuredNames = patchNames(patchText)
     const homebrewed = []
     const web = []
     for (const [name, spec] of Object.entries(dependencies)) {
@@ -373,6 +473,7 @@ export function createEngine(options = {}) {
           name,
           path,
           exists,
+          hasOptions: configuredNames.has(name),
           kind: git.repo === null ? 'local' : 'git',
           repo: git.repo,
           commit: git.commit,
@@ -388,15 +489,9 @@ export function createEngine(options = {}) {
       } catch {
         // Fall back to the declared spec.
       }
-      web.push({ name, version })
+      web.push({ name, version, hasOptions: configuredNames.has(name) })
     }
-    const patchPath = join(profileDir, 'cordis.patch.yml')
-    let patchBytes = 0
-    try {
-      patchBytes = (await stat(patchPath)).size
-    } catch {
-      // No patch layer yet.
-    }
+    const patchBytes = patchText.length
     return {
       profileDir,
       defaultDir: defaultSyncDirectory(),
@@ -423,6 +518,9 @@ export function createEngine(options = {}) {
     const homebrewed = choose(inventory.homebrewed, selection.plugins)
     const web = choose(inventory.web, selection.registry)
     const includeSettings = selection.settings !== false
+    const withoutOptions = Array.isArray(selection.withoutOptions)
+      ? selection.withoutOptions.filter((name) => typeof name === 'string')
+      : []
     if (homebrewed.length === 0 && web.length === 0 && includeSettings === false) {
       throw new Error('Select at least one plugin or the settings patch to export.')
     }
@@ -435,7 +533,12 @@ export function createEngine(options = {}) {
     const copiedSettings = []
     if (includeSettings && inventory.settings.patchBytes > 0) {
       const destination = join(settingsRoot, 'cordis.patch.yml')
-      await cp(inventory.settings.patchPath, destination)
+      if (withoutOptions.length === 0) {
+        await cp(inventory.settings.patchPath, destination)
+      } else {
+        const localPatch = await readFile(inventory.settings.patchPath, 'utf8')
+        await writeFile(destination, filterPatch(localPatch, withoutOptions), 'utf8')
+      }
       copiedSettings.push({ from: inventory.settings.patchPath, to: destination })
     }
     const local = await localVersion()
@@ -451,6 +554,7 @@ export function createEngine(options = {}) {
         homebrewed: homebrewed.map((plugin) => plugin.name),
         registry: web.map((plugin) => plugin.name),
         settings: includeSettings,
+        withoutOptions,
       },
     }
     await writeFile(join(target, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`, 'utf8')
@@ -624,6 +728,53 @@ export function createEngine(options = {}) {
   }
 
   /**
+   * Read what is already installed on a host, with as few round trips as the
+   * parallel-safe sequential form allows: the profile manifest, each target's
+   * git head, and the settings patch checksum. Any failure leaves that part
+   * unknown so the caller falls back to installing it.
+   * @param {string} host - SSH destination.
+   * @param {string} prefix - the working PATH prefix.
+   * @param {string} profileDir - absolute remote profile directory.
+   * @param {string[]} targets - absolute repository directories.
+   */
+  async function syncPreflight(host, prefix, profileDir, targets) {
+    const state = { profile: null, heads: new Map(), settingsHash: null }
+    const profileResult = await runSsh(host, remoteCommand(prefix, `cat ${shellQuote(join(profileDir, 'package.json'))}`), { timeoutMs: 30_000 })
+    if (profileResult.code === 0) {
+      try {
+        state.profile = JSON.parse(profileResult.stdout)
+      } catch {
+        state.profile = null
+      }
+    }
+    if (targets.length > 0) {
+      const script = `for t in ${targets.map((target) => shellQuote(target)).join(' ')}; do if [ -d "$t/.git" ]; then printf '%s %s\\n' "$(git -C "$t" rev-parse HEAD 2>/dev/null)" "$t"; else printf 'MISSING %s\\n' "$t"; fi; done`
+      const headsResult = await runSsh(host, remoteCommand(prefix, script), { timeoutMs: 60_000 })
+      for (const rawLine of String(headsResult.stdout ?? '').split('\n')) {
+        const line = rawLine.trim()
+        const present = /^([0-9a-f]{7,40}) (.+)$/u.exec(line)
+        if (present) state.heads.set(present[2], present[1])
+        const missing = /^MISSING (.+)$/u.exec(line)
+        if (missing) state.heads.set(missing[1], 'MISSING')
+      }
+    }
+    const patchResult = await runSsh(host, remoteCommand(prefix, `cat ${shellQuote(join(profileDir, 'cordis.patch.yml'))} 2>/dev/null`), { timeoutMs: 30_000 })
+    if (patchResult.code === 0) {
+      state.settingsText = patchResult.stdout
+      state.settingsHash = patchResult.stdout.trim() === ''
+        ? null
+        : createHash('sha256').update(patchResult.stdout).digest('hex')
+    }
+    return state
+  }
+
+  /** Whether two git revisions name the same commit, allowing an abbreviation. */
+  function sameCommit(left, right) {
+    if (typeof left !== 'string' || typeof right !== 'string' || left === '' || right === '') return false
+    return left === right || left.startsWith(right) || right.startsWith(left)
+  }
+
+  /**
    * Install an exported bundle on a host. Git plugins are cloned or fast-reset
    * to the exported commit, then installed into that host's Web profile; the
    * settings patch is applied only when it was exported and selected.
@@ -664,8 +815,41 @@ export function createEngine(options = {}) {
     const profileDir = await remoteProfileDirectory(host, prefix)
     const homeDir = await remoteHome(host, prefix)
     const reposRoot = `${homeDir}/.dsh/remote-dsh/repos`
+    const targets = gitPlugins
+      .filter((plugin) => plugin.kind === 'git' && typeof plugin.repo === 'string' && plugin.repo !== '')
+      .map((plugin) => `${reposRoot}/${String(plugin.name).replace(/^@/, '').replace(/[^A-Za-z0-9._-]+/g, '__')}`)
+    let preflight = null
+    try {
+      preflight = await syncPreflight(host, prefix, profileDir, targets)
+    } catch {
+      preflight = null
+    }
+    const remoteDeps = preflight?.profile?.dependencies && typeof preflight.profile.dependencies === 'object'
+      ? preflight.profile.dependencies
+      : null
+    const remoteBundles = Array.isArray(preflight?.profile?.dsh?.profile?.bundles)
+      ? preflight.profile.dsh.profile.bundles
+      : []
+    const settingsSource = join(dir, 'settings', 'cordis.patch.yml')
+    const withoutOptions = Array.isArray(options.withoutOptions)
+      ? options.withoutOptions.filter((name) => typeof name === 'string')
+      : (Array.isArray(manifest.selected?.withoutOptions) ? manifest.selected.withoutOptions : [])
+    let mergedSettings = null
+    if (includeSettings) {
+      try {
+        const localPatch = await readFile(settingsSource, 'utf8')
+        const syncedNames = [...patchNames(localPatch)].filter((name) => !withoutOptions.includes(name))
+        mergedSettings = mergePatches(localPatch, preflight?.settingsText ?? '', syncedNames)
+      } catch {
+        mergedSettings = null
+      }
+    }
+    const mergedSettingsHash = mergedSettings === null
+      ? null
+      : createHash('sha256').update(mergedSettings).digest('hex')
 
     const installed = []
+    let changed = false
     const bundleNames = []
     for (const plugin of gitPlugins) {
       if (plugin.kind !== 'git' || typeof plugin.repo !== 'string' || plugin.repo === '') {
@@ -678,6 +862,20 @@ export function createEngine(options = {}) {
       }
       const slug = String(plugin.name).replace(/^@/, '').replace(/[^A-Za-z0-9._-]+/g, '__')
       const target = `${reposRoot}/${slug}`
+      const linkValue = `link:${target}`
+      const alreadyInstalled = remoteDeps !== null && remoteDeps[plugin.name] === linkValue
+      const bundleListed = remoteBundles.includes(plugin.name)
+      const remoteHead = preflight?.heads?.get(target)
+      if (sameCommit(remoteHead, plugin.commit) && alreadyInstalled && bundleListed) {
+        installed.push({
+          name: plugin.name,
+          kind: 'git',
+          ok: true,
+          unchanged: true,
+          commit: plugin.commit,
+        })
+        continue
+      }
       const script = [
         `mkdir -p ${shellQuote(reposRoot)}`,
         `if [ -d ${shellQuote(`${target}/.git`)} ]; then git -C ${shellQuote(target)} fetch --quiet origin && git -C ${shellQuote(target)} reset --hard --quiet ${plugin.commit}; else git clone --quiet ${shellQuote(plugin.repo)} ${shellQuote(target)} && git -C ${shellQuote(target)} reset --hard --quiet ${plugin.commit}; fi`,
@@ -694,28 +892,37 @@ export function createEngine(options = {}) {
         })
         continue
       }
-      const added = await runSsh(
-        host,
-        remoteCommand(prefix, `dsh plugin --profile web add ${shellQuote(target)}`),
-        { timeoutMs: 300_000 },
-      )
-      if (added.code !== 0) {
-        installed.push({
-          name: plugin.name,
-          kind: 'git',
-          ok: false,
-          ...(looksLikeAuthFailure(added.stderr) ? { authFailed: true } : {}),
-          error: errorDetail((added.stderr || added.stdout).trim()),
-        })
-        continue
+      changed = true
+      if (!alreadyInstalled) {
+        const added = await runSsh(
+          host,
+          remoteCommand(prefix, `dsh plugin --profile web add ${shellQuote(target)}`),
+          { timeoutMs: 300_000 },
+        )
+        if (added.code !== 0) {
+          installed.push({
+            name: plugin.name,
+            kind: 'git',
+            ok: false,
+            ...(looksLikeAuthFailure(added.stderr) ? { authFailed: true } : {}),
+            error: errorDetail((added.stderr || added.stdout).trim()),
+          })
+          continue
+        }
       }
       installed.push({ name: plugin.name, kind: 'git', ok: true, repo: plugin.repo, commit: plugin.commit })
-      bundleNames.push(plugin.name)
+      if (!bundleListed) bundleNames.push(plugin.name)
     }
 
     for (const plugin of registryPlugins) {
       const version = typeof plugin.version === 'string' && /^[A-Za-z0-9.+-]+$/.test(plugin.version) ? plugin.version : null
       const spec = version === null ? String(plugin.name) : `${plugin.name}@${version}`
+      const installedVersion = remoteDeps !== null && typeof remoteDeps[plugin.name] === 'string' ? remoteDeps[plugin.name] : null
+      if (installedVersion !== null && version !== null && (installedVersion === version || installedVersion.startsWith(version))) {
+        installed.push({ name: plugin.name, kind: 'registry', ok: true, unchanged: true, version })
+        continue
+      }
+      changed = true
       if (!/^@?[A-Za-z0-9._/-]+(@[A-Za-z0-9.+-]+)?$/.test(spec)) {
         installed.push({ name: plugin.name, kind: 'registry', ok: false, error: 'The recorded version is not installable from a registry.' })
         continue
@@ -749,14 +956,10 @@ export function createEngine(options = {}) {
     }
 
     let settingsApplied = false
-    if (includeSettings) {
-      const source = join(dir, 'settings', 'cordis.patch.yml')
-      let content = null
-      try {
-        content = await readFile(source)
-      } catch {
-        content = null
-      }
+    if (includeSettings && mergedSettingsHash !== null && preflight?.settingsHash === mergedSettingsHash) {
+      installed.push({ name: 'settings', kind: 'settings', ok: true, unchanged: true })
+    } else if (includeSettings) {
+      const content = mergedSettings === null ? null : Buffer.from(mergedSettings, 'utf8')
       if (content === null) {
         installed.push({ name: 'settings', kind: 'settings', ok: false, error: 'The bundle has no settings/cordis.patch.yml.' })
       } else {
@@ -782,6 +985,7 @@ export function createEngine(options = {}) {
             installed.push({ name: 'settings', kind: 'settings', ok: false, error: errorDetail((applied.stderr || applied.stdout).trim()) })
           } else {
             settingsApplied = true
+            changed = true
             installed.push({ name: 'settings', kind: 'settings', ok: true })
           }
         }
@@ -802,7 +1006,7 @@ export function createEngine(options = {}) {
       installed,
       settingsApplied,
       bundlesUpdated,
-      restartRequired: installed.some((entry) => entry.ok === true),
+      restartRequired: changed,
     }
   }
 

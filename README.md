@@ -31,6 +31,7 @@ Expand a host card and the **Sync plugins to `<host>`** block sits right below i
 - **Registry** rows are recorded only; nothing is copied.
 - **Include the profile settings patch** adds `settings/cordis.patch.yml` to the bundle.
 - Each group has **All**/**None**; only checked items go into the bundle.
+- A plugin that has entries in the settings patch shows an **options** checkbox; uncheck it to keep the other machine's own entries for that plugin (for example a different theme) instead of overwriting them.
 - **Export bundle** writes the bundle to the folder shown under the button; **Sync to this host** exports and installs in one step for that machine.
 
 The install step:
@@ -40,7 +41,7 @@ The install step:
 3. selected registry plugins are installed by `name@version`,
 4. the settings patch is copied only when it was exported and selected, keeping the remote's previous file as `.bak`.
 
-The commit is pinned, so syncing the same bundle twice is idempotent. A failure caused by missing credentials is reported explicitly: **"GitHub key is not present on `<host>` or is not authorised for `<repo>`"**, which means that machine needs a deploy key (or an SSH key registered to GitHub) before the clone can succeed. New plugins load when that machine's `dsh` restarts, so the result says so.
+The commit is pinned and the sync is incremental: before doing anything it reads the profile manifest, each repository's current commit, and the merged settings patch, then skips every plugin already installed at that commit and every settings file whose merged content is unchanged. Syncing twice only reports "unchanged" instead of cloning and reinstalling again. A failure caused by missing credentials is reported explicitly: **"GitHub key is not present on `<host>` or is not authorised for `<repo>`"**, which means that machine needs a deploy key (or an SSH key registered to GitHub) before the clone can succeed. New plugins load when that machine's `dsh` restarts, so the result says so.
 
 ## Agent tool
 

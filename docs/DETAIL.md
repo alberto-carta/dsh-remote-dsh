@@ -49,8 +49,11 @@ Each expanded host card carries a **Sync plugins to `<host>`** block below its a
 - **Homebrewed** — every plugin installed with `link:`/`file:` is inspected with git: repository URL, current commit, branch, and whether the working tree is dirty. Only git-backed plugins can be selected. Uncommitted changes are flagged, and a plugin with no `origin` is listed as not under version control.
 - **Registry** — plugins from npm are recorded as `name@version` only.
 - **Settings** — the profile patch can be included with its own checkbox.
+- **Options** — every plugin that configures entries in that patch gets an *options* checkbox. Unchecking it drops those entries from the bundle and, at install time, keeps the host's own entries for that plugin while the rest of the patch is applied. That is how one machine can keep a different theme.
 
 **Export bundle** writes `manifest.json`, `README.md`, and optionally `settings/cordis.patch.yml`; **Sync to this host** exports and then installs for that machine: it clones or fast-resets each recorded commit into `~/.dsh/remote-dsh/repos/<name>`, runs `dsh plugin --profile web add` for it, appends the bundle name to that profile's list, installs selected registry plugins, and applies the settings patch with a `.bak` of the previous file. Plugins load on that machine's next `dsh` start.
+
+The sync is incremental. A preflight reads the profile manifest, each repository's head, and the host's patch; plugins already installed at the exported commit and a patch whose merged content is byte-identical are reported as unchanged, with no clone, no `dsh plugin add`, and no settings upload. A second sync of an unchanged bundle therefore finishes after that single preflight.
 
 If a clone fails for authentication, the result names it: **GitHub key is not present on `<host>`** (or not authorised for that repo), and the fix is a deploy key for the private repository, or an SSH key registered to the account on that machine.
 

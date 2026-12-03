@@ -75,6 +75,11 @@ window.__ModuleLoader__.load({
       syncNoGit: 'not under version control',
       syncDirty: 'uncommitted changes',
       syncInstallDone: 'Installed on {host}:',
+      syncVersions: 'DSH {local} here, {remote} there.',
+      syncCommitMove: '{from} → {to}',
+      syncCommitAt: 'at {commit}',
+      sessionsKillSelected: 'kill selected ({count})',
+      sessionsSelect: 'select {pid}',
       syncRestart: 'Restart dsh on {host} to load the new plugins.',
       syncAuthFlag: 'A GitHub key is missing on {host}: add a deploy key for the private repos, then retry.',
       favoriteRemove: 'Remove {host} from favorites',
@@ -247,6 +252,11 @@ window.__ModuleLoader__.load({
       syncNoGit: '未纳入版本控制',
       syncDirty: '有未提交的改动',
       syncInstallDone: '已安装到 {host}：',
+      syncVersions: '本地 DSH {local}，远端 {remote}。',
+      syncCommitMove: '{from} → {to}',
+      syncCommitAt: '位于 {commit}',
+      sessionsKillSelected: '终止所选（{count}）',
+      sessionsSelect: '选择 {pid}',
       syncRestart: '请重启 {host} 上的 dsh 以加载新插件。',
       syncAuthFlag: '{host} 缺少 GitHub 密钥：请为私有仓库添加部署密钥后重试。',
       favoriteRemove: '将 {host} 移出收藏',
@@ -905,6 +915,7 @@ window.__ModuleLoader__.load({
       const [sessionLists, setSessionLists] = React.useState({})
       const [sessionBusy, setSessionBusy] = React.useState({})
       const [attachNotice, setAttachNotice] = React.useState(null)
+      const [sessionSelection, setSessionSelection] = React.useState({})
       const [favoriteBusy, setFavoriteBusy] = React.useState({})
       const [syncInfo, setSyncInfo] = React.useState(null)
       const [syncDir, setSyncDir] = React.useState('')
@@ -913,7 +924,7 @@ window.__ModuleLoader__.load({
       const [syncError, setSyncError] = React.useState('')
       const [syncPlugins, setSyncPlugins] = React.useState([])
       const [syncRegistry, setSyncRegistry] = React.useState([])
-      const [syncSettings, setSyncSettings] = React.useState(true)
+      const [syncSettings, setSyncSettings] = React.useState(false)
       const [syncWithoutOptions, setSyncWithoutOptions] = React.useState([])
       const [syncInstallHost, setSyncInstallHost] = React.useState('')
       const [syncInstallBusy, setSyncInstallBusy] = React.useState(false)
@@ -1120,8 +1131,13 @@ window.__ModuleLoader__.load({
         void checkHost(row.host)
       }
 
-      const loadSessions = async (host) => {
-        setSessionLists((previous) => ({ ...previous, [host]: { ...(previous[host] ?? {}), loading: true, error: '' } }))
+      const loadSessions = async (host, options = {}) => {
+        const silent = options.silent === true
+        setSessionLists((previous) => {
+          const current = previous[host]
+          if (silent && current !== undefined && Array.isArray(current.sessions)) return previous
+          return { ...previous, [host]: { ...(current ?? {}), loading: true, error: '' } }
+        })
         try {
           const data = await post('sessions', { host })
           setSessionLists((previous) => ({
@@ -1162,16 +1178,46 @@ window.__ModuleLoader__.load({
         }
       }
 
-      const killSessionAt = async (host, pid) => {
+      const toggleSessionSelected = (host, pid) => {
+        setSessionSelection((previous) => {
+          const list = Array.isArray(previous[host]) ? previous[host] : []
+          return {
+            ...previous,
+            [host]: list.includes(pid) ? list.filter((value) => value !== pid) : [...list, pid],
+          }
+        })
+      }
+
+      const removeSessionEntries = (host, pids) => {
+        setSessionLists((previous) => {
+          const current = previous[host]
+          if (current === undefined || !Array.isArray(current.sessions)) return previous
+          return {
+            ...previous,
+            [host]: { ...current, sessions: current.sessions.filter((entry) => !pids.includes(Number(entry.pid))) },
+          }
+        })
+      }
+
+      const killSessions = async (host, pids) => {
+        const targets = Array.isArray(pids) ? pids.filter((pid) => Number.isSafeInteger(pid) && pid > 0) : []
+        if (targets.length === 0) return
         setSessionBusy((previous) => ({ ...previous, [host]: true }))
-        try {
-          await post('killSession', { host, pid })
-          void loadSessions(host)
-        } catch (error) {
-          setHostError(host, t('sessionKillError', { error: errorMessage(error) || t('unknownError') }))
-        } finally {
-          setSessionBusy((previous) => ({ ...previous, [host]: false }))
+        removeSessionEntries(host, targets)
+        setSessionSelection((previous) => ({ ...previous, [host]: [] }))
+        for (const pid of targets) {
+          try {
+            await post('killSession', { host, pid })
+          } catch (error) {
+            setHostError(host, t('sessionKillError', { error: errorMessage(error) || t('unknownError') }))
+          }
         }
+        setSessionBusy((previous) => ({ ...previous, [host]: false }))
+        void loadSessions(host, { silent: true })
+      }
+
+      const killSessionAt = async (host, pid) => {
+        await killSessions(host, [pid])
       }
 
       const toggleCard = (row) => {
@@ -1530,6 +1576,7 @@ window.__ModuleLoader__.load({
         if (row.sshOk === false) return null
         const list = sessionLists[row.host]
         const busy = sessionBusy[row.host] === true
+        const selected = Array.isArray(sessionSelection[row.host]) ? sessionSelection[row.host] : []
         const notice = attachNotice !== null && attachNotice.host === row.host ? attachNotice : null
         return h('div', { style: styles.syncBox },
           h('div', { style: styles.syncHeader },
@@ -1543,6 +1590,14 @@ window.__ModuleLoader__.load({
                 void loadSessions(row.host)
               },
             }, t('sessionsRefresh')),
+            selected.length > 0
+              ? h('button', {
+                type: 'button',
+                style: styles.quietDanger,
+                disabled: busy,
+                onClick: () => { void killSessions(row.host, selected) },
+              }, t('sessionsKillSelected', { count: String(selected.length) }))
+              : null,
             (hosts.capabilities ?? []).includes('killAll')
               ? h('button', {
                 type: 'button',
@@ -1561,6 +1616,13 @@ window.__ModuleLoader__.load({
                 ? h('p', { style: styles.meta }, t('sessionsEmpty'))
                 : h('div', { style: styles.checkList },
                   list.sessions.map((entry) => h('div', { key: `s:${String(entry.pid)}`, style: styles.checkRow },
+                    h('input', {
+                      type: 'checkbox',
+                      checked: selected.includes(Number(entry.pid)),
+                      style: { accentColor: 'var(--dsw-alias-brand-primary)' },
+                      'aria-label': t('sessionsSelect', { pid: String(entry.pid) }),
+                      onChange: () => { toggleSessionSelected(row.host, Number(entry.pid)) },
+                    }),
                     h('span', { style: styles.checkLabel }, `pid ${String(entry.pid)}`),
                     h('span', { style: styles.checkMeta }, `${entry.port === null || entry.port === undefined ? '' : `:${String(entry.port)} · `}${entry.persistent === true ? t('sessionsPersistentTag') : t('sessionsEphemeralTag')}${typeof entry.startedAt === 'number' ? ` · ${new Date(entry.startedAt).toLocaleTimeString()}` : ''}`),
                     h('span', { style: styles.spacer }),
@@ -1573,7 +1635,6 @@ window.__ModuleLoader__.load({
                     h('button', {
                       type: 'button',
                       style: styles.quietDanger,
-                      disabled: busy,
                       onClick: () => { void killSessionAt(row.host, Number(entry.pid)) },
                     }, t('sessionsKill'))))),
           notice !== null
@@ -1703,13 +1764,29 @@ window.__ModuleLoader__.load({
           result !== null
             ? h('div', { style: styles.hintBox },
               h('p', { style: styles.confirmText }, t('syncInstallDone', { host: result.host })),
+              (result.localVersion || result.remoteVersion) && result.localVersion !== result.remoteVersion
+                ? h('p', { style: styles.meta }, t('syncVersions', {
+                  local: String(result.localVersion ?? '?'),
+                  remote: String(result.remoteVersion ?? '?'),
+                }))
+                : null,
               result.installed.some((entry) => entry.authFailed === true)
                 ? h('p', { style: styles.alert, role: 'alert' }, t('syncAuthFlag', { host: result.host }))
                 : null,
-              result.installed.map((entry) => h('p', {
-                key: `${entry.kind ?? 'plugin'}:${entry.name}`,
-                style: entry.ok === true ? styles.meta : styles.alert,
-              }, `${entry.ok === true ? '✓' : '✗'} ${String(entry.name)}${entry.ok === true ? '' : ` — ${String(entry.error ?? '')}`}`)),
+              result.installed.map((entry) => {
+                const short = (commit) => (typeof commit === 'string' && commit !== '' ? commit.slice(0, 7) : '')
+                const detail = entry.ok !== true
+                  ? ` — ${String(entry.error ?? '')}`
+                  : entry.from !== null && entry.from !== undefined && entry.to !== null && entry.to !== undefined && entry.from !== entry.to
+                    ? ` — ${t('syncCommitMove', { from: short(entry.from), to: short(entry.to) })}`
+                    : entry.to !== null && entry.to !== undefined
+                      ? ` — ${t('syncCommitAt', { commit: short(entry.to) })}`
+                      : ''
+                return h('p', {
+                  key: `${entry.kind ?? 'plugin'}:${entry.name}`,
+                  style: entry.ok === true ? styles.meta : styles.alert,
+                }, `${entry.ok === true ? '✓' : '✗'} ${String(entry.name)}${detail}`)
+              }),
               result.restartRequired === true
                 ? h('p', { style: styles.meta }, t('syncRestart', { host: result.host }))
                 : null)

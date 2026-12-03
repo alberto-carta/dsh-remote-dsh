@@ -1025,6 +1025,8 @@ export function createEngine(options = {}) {
           kind: 'git',
           ok: true,
           unchanged: true,
+          from: remoteHead ?? null,
+          to: plugin.commit,
           commit: plugin.commit,
         })
         continue
@@ -1063,7 +1065,15 @@ export function createEngine(options = {}) {
           continue
         }
       }
-      installed.push({ name: plugin.name, kind: 'git', ok: true, repo: plugin.repo, commit: plugin.commit })
+      installed.push({
+        name: plugin.name,
+        kind: 'git',
+        ok: true,
+        from: remoteHead ?? null,
+        to: plugin.commit,
+        repo: plugin.repo,
+        commit: plugin.commit,
+      })
       if (!bundleListed) bundleNames.push(plugin.name)
     }
 
@@ -1152,10 +1162,13 @@ export function createEngine(options = {}) {
       bundlesUpdated = okNames
     }
 
+    const local = await localVersion()
     return {
       host,
       dir,
       profileDir,
+      localVersion: local.version,
+      remoteVersion: probed.version,
       installed,
       settingsApplied,
       bundlesUpdated,

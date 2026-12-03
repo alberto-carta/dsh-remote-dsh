@@ -439,7 +439,7 @@ export function sessionSnapshot(origin, environment = process.env) {
     || (typeof env.SSH_TTY === 'string' && env.SSH_TTY !== '')
   const tmux = typeof env.TMUX === 'string' && env.TMUX !== ''
   const systemd = typeof env.INVOCATION_ID === 'string' && env.INVOCATION_ID !== ''
-  const persistent = tmux || systemd || process.ppid === 1
+  const persistent = tmux || systemd || process.ppid === 1 || env.DSH_REMOTE_DASH_PERSISTENT === '1'
   const profile = typeof env.DSH_PROFILE === 'string' && env.DSH_PROFILE !== '' ? env.DSH_PROFILE : 'web'
   let port = ''
   try {
@@ -2679,7 +2679,11 @@ export function apply(ctx) {
               'n=0',
               `while [ $n -lt 90 ]; do ${shellQuote(process.execPath)} ${shellQuote(script)} --profile ${shellQuote(snap.profile)} --no-open --port ${snap.port} >> ${shellQuote(logFile)} 2>&1 && exit 0; n=$((n+1)); sleep 1; done`,
             ].join('; ')
-            const child = nodeSpawn('/bin/sh', ['-c', command], { detached: true, stdio: 'ignore', env: process.env })
+            const child = nodeSpawn('/bin/sh', ['-c', command], {
+              detached: true,
+              stdio: 'ignore',
+              env: { ...process.env, DSH_REMOTE_DASH_PERSISTENT: '1' },
+            })
             child.unref()
             write(200, { ok: true, detaching: true, log: logFile })
             void unlink(runRecordPath).catch(() => {})

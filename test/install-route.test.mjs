@@ -130,3 +130,12 @@ test('the process pattern is a valid pgrep argument', () => {
   assert.equal(DSH_PROCESS_PATTERN.startsWith('-'), false)
   assert.match(DSH_PROCESS_PATTERN, /\[d\]sh/)
 })
+
+test('the detach marker makes a session persistent', () => {
+  const snapshot = sessionSnapshot('http://127.0.0.1:3080', {
+    SSH_CONNECTION: '1 2 3 4',
+    DSH_REMOTE_DASH_PERSISTENT: '1',
+  })
+  assert.equal(snapshot.launchedThroughSsh, true)
+  assert.equal(snapshot.persistent, true)
+})

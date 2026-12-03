@@ -2632,13 +2632,14 @@ export function apply(ctx) {
           })
           return
         }
-        if (request.method !== 'POST') {
+        const pathname = new URL(request.url ?? '/', 'http://dsh.internal').pathname
+        const action = pathname.startsWith(`${ROUTE_PREFIX}/`) ? pathname.slice(ROUTE_PREFIX.length + 1) : ''
+        const isSessionRead = request.method === 'GET' && action === 'session'
+        if (request.method !== 'POST' && !isSessionRead) {
           write(405, { ok: false, error: 'Use POST.' })
           return
         }
-        const pathname = new URL(request.url ?? '/', 'http://dsh.internal').pathname
-        const action = pathname.startsWith(`${ROUTE_PREFIX}/`) ? pathname.slice(ROUTE_PREFIX.length + 1) : ''
-        const body = await readJson(request)
+        const body = request.method === 'POST' ? await readJson(request) : {}
         switch (action) {
           case 'sessions':
             write(200, { ok: true, ...(await engine.listRemoteSessions(String(body.host ?? ''))) })

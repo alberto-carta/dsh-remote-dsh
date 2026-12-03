@@ -913,7 +913,6 @@ window.__ModuleLoader__.load({
       const [sessionBusy, setSessionBusy] = React.useState({})
       const [attachNotice, setAttachNotice] = React.useState(null)
       const [sessionSelection, setSessionSelection] = React.useState({})
-      const [confirmRestart, setConfirmRestart] = React.useState({})
       const [restartBusy, setRestartBusy] = React.useState({})
       const [favoriteBusy, setFavoriteBusy] = React.useState({})
       const [syncInfo, setSyncInfo] = React.useState(null)
@@ -1344,21 +1343,8 @@ window.__ModuleLoader__.load({
         void refresh()
       })
 
-      const runningInfo = async (host) => {
-        const data = await post('sessions', { host })
-        return {
-          sessions: Array.isArray(data.sessions) ? data.sessions : [],
-          processes: Array.isArray(data.processes) ? data.processes : [],
-        }
-      }
-
-      const restartRemoteHost = async (host) => {
-        setConfirmRestart((previous) => {
-          if (previous[host] === undefined) return previous
-          const next = { ...previous }
-          delete next[host]
-          return next
-        })
+      const restartRemoteHost = async (host, options = {}) => {
+        if (restartBusy[host] === true) return
         setRestartBusy((previous) => ({ ...previous, [host]: true }))
         try {
           await post('killAll', { host })
@@ -1367,7 +1353,7 @@ window.__ModuleLoader__.load({
           if (session !== null) {
             setSessions((previous) => ({ ...previous, [host]: session }))
             setExpanded((previous) => (previous[host] === true ? previous : { ...previous, [host]: true }))
-            if (session.url !== '' && mountedRef.current) {
+            if (options.auto !== true && session.url !== '' && mountedRef.current) {
               try {
                 window.open(session.url, '_blank', 'noopener,noreferrer')
               } catch {
@@ -1378,28 +1364,11 @@ window.__ModuleLoader__.load({
           setHostNotice(host, t('restarted', { host }))
           void refresh()
           void checkHost(host)
+          void loadSessions(host, { silent: true })
         } catch (error) {
           setHostError(host, errorMessage(error) || t('unknownError'))
         } finally {
           setRestartBusy((previous) => ({ ...previous, [host]: false }))
-        }
-      }
-
-      const requestRestart = async (host, options = {}) => {
-        if (restartBusy[host] === true) return
-        try {
-          const info = await runningInfo(host)
-          if (info.processes.length > 0 || info.sessions.length > 0) {
-            setConfirmRestart((previous) => ({ ...previous, [host]: info }))
-            return
-          }
-          if (options.auto === true) {
-            setHostNotice(host, t('syncedNoSession', { host }))
-            return
-          }
-          await restartRemoteHost(host)
-        } catch (error) {
-          setHostError(host, errorMessage(error) || t('unknownError'))
         }
       }
 
@@ -1442,7 +1411,7 @@ window.__ModuleLoader__.load({
           void refresh()
           void checkHost(host)
           if (data.restartRequired === true) {
-            void requestRestart(host, { auto: true })
+            void restartRemoteHost(host, { auto: true })
           }
         } catch (error) {
           setSyncInstallError(errorMessage(error) || t('unknownError'))
@@ -1650,7 +1619,7 @@ window.__ModuleLoader__.load({
               type: 'button',
               style: styles.quiet,
               disabled: busy || restartBusy[row.host] === true,
-              onClick: () => { void requestRestart(row.host) },
+              onClick: () => { void restartRemoteHost(row.host) },
             }, restartBusy[row.host] === true ? t('restarting') : t('restartRemote'))),
           list === undefined || list.loading === true
             ? h('p', { style: styles.meta }, t('sessionsLoading'))
@@ -1681,37 +1650,6 @@ window.__ModuleLoader__.load({
                       style: styles.quietDanger,
                       onClick: () => { void killSessionAt(row.host, Number(entry.pid)) },
                     }, t('sessionsKill'))))),
-          confirmRestart[row.host] !== undefined
-            ? h('div', { style: styles.confirm },
-              h('p', { style: styles.confirmText }, t('restartWarning', {
-                host: row.host,
-                count: String(confirmRestart[row.host].sessions.length > 0
-                  ? confirmRestart[row.host].sessions.length
-                  : confirmRestart[row.host].processes.length),
-              })),
-              h('p', { style: styles.meta }, confirmRestart[row.host].sessions.length > 0
-                ? confirmRestart[row.host].sessions.map((entry) => `pid ${String(entry.pid)}${entry.port ? ` :${String(entry.port)}` : ''}`).join(', ')
-                : `pids ${confirmRestart[row.host].processes.join(', ')}`),
-              h('div', { style: styles.actions },
-                h('button', {
-                  type: 'button',
-                  style: styles.button,
-                  disabled: restartBusy[row.host] === true,
-                  onClick: () => {
-                    setConfirmRestart((previous) => {
-                      const next = { ...previous }
-                      delete next[row.host]
-                      return next
-                    })
-                  },
-                }, t('cancel')),
-                h('button', {
-                  type: 'button',
-                  style: styles.quietDanger,
-                  disabled: restartBusy[row.host] === true,
-                  onClick: () => { void restartRemoteHost(row.host) },
-                }, restartBusy[row.host] === true ? t('restarting') : t('restartAnyway'))))
-            : null,
           notice !== null
             ? h('p', { style: styles.meta },
               t('sessionAttachOpened', { url: notice.url }),
@@ -2353,7 +2291,11 @@ window.__ModuleLoader__.load({
           let live = true
           const load = async () => {
             try {
-              const response = await fetch('/remote-dsh/api/session', { headers: { accept: 'application/json' } })
+              const response = await fetch('/remote-dsh/api/session', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json', accept: 'application/json' },
+                body: '{}',
+              })
               if (response.ok !== true) {
                 if (live) setSession(null)
                 return

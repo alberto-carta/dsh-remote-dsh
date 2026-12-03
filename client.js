@@ -938,7 +938,7 @@ window.__ModuleLoader__.load({
       const [syncError, setSyncError] = React.useState('')
       const [syncPlugins, setSyncPlugins] = React.useState([])
       const [syncRegistry, setSyncRegistry] = React.useState([])
-      const [syncSettings, setSyncSettings] = React.useState(false)
+      const [syncSettings, setSyncSettings] = React.useState(true)
       const [syncWithoutOptions, setSyncWithoutOptions] = React.useState([])
       const [syncInstallHost, setSyncInstallHost] = React.useState('')
       const [syncInstallBusy, setSyncInstallBusy] = React.useState(false)
@@ -995,7 +995,10 @@ window.__ModuleLoader__.load({
                   ? inventory.homebrewed.filter((plugin) => plugin.kind === 'git').map((plugin) => plugin.name)
                   : [])
                 setSyncRegistry(Array.isArray(inventory.web) ? inventory.web.map((plugin) => plugin.name) : [])
-                setSyncWithoutOptions([])
+                setSyncWithoutOptions([
+                  ...(Array.isArray(inventory.homebrewed) ? inventory.homebrewed : []),
+                  ...(Array.isArray(inventory.web) ? inventory.web : []),
+                ].filter((plugin) => plugin.hasOptions === true).map((plugin) => plugin.name))
               }
             }).catch(() => {
               syncInfoRef.current = null

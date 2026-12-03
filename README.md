@@ -31,7 +31,7 @@ Expand a host card and the **Sync plugins to `<host>`** block sits right below i
 - **Registry** rows are recorded only; nothing is copied.
 - **Include the profile settings patch** adds `settings/cordis.patch.yml` to the bundle.
 - Each group has **All**/**None**; only checked items go into the bundle.
-- A plugin that has entries in the settings patch shows an **options** checkbox; uncheck it to keep the other machine's own entries for that plugin (for example a different theme) instead of overwriting them.
+- A plugin that has entries in the settings patch shows an **options** checkbox. It starts **unchecked**, so that plugin's options (for example the theme) stay as they are on the other machine; tick it to sync them. The harness settings patch itself syncs by default.
 - **Export bundle** writes the bundle to the folder shown under the button; **Sync to this host** exports and installs in one step for that machine.
 
 **Sessions on a host.** Every running Web Host publishes a launch record to

@@ -1526,6 +1526,7 @@ window.__ModuleLoader__.load({
 
       /** The per-host sync block, shown under the action row of an expanded card. */
       const renderSessions = (row) => {
+        if (!(hosts.capabilities ?? []).includes('sessions')) return null
         if (row.sshOk === false) return null
         const list = sessionLists[row.host]
         const busy = sessionBusy[row.host] === true

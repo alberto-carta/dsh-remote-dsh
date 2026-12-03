@@ -40,14 +40,15 @@ window.__ModuleLoader__.load({
       noMatches: 'No remote computer matches that filter.',
       footerActionLabel: 'Remote DSH',
       favoriteAdd: 'Add {host} to favorites',
-      syncTitle: 'Sync bundle',
-      syncLead: "Copy the homebrewed plugins and this profile's settings patch into a folder you can carry to another machine. Registry plugins are recorded in the manifest instead of being copied.",
-      syncDirLabel: 'Destination folder',
       syncExport: 'Export bundle',
       syncExporting: 'Exporting…',
       syncDone: 'Exported to {dir}',
       syncCounts: 'Copied {plugins} homebrewed plugin(s); {web} registry plugin(s) recorded.',
       syncNote: 'Credentials, .env files, session logs, and storage are never exported.',
+      syncToHostTitle: 'Sync plugins to {host}',
+      syncToHost: 'Sync to this host',
+      syncingHost: 'Syncing…',
+      syncDirMeta: 'Bundle folder: {dir}',
       syncHomebrewed: 'Homebrewed plugins (copied)',
       syncRegistry: 'Registry plugins (recorded only)',
       syncRegistryNote: 'These are written to the manifest as name@version; install them on the target machine separately.',
@@ -56,13 +57,8 @@ window.__ModuleLoader__.load({
       syncNone: 'None',
       syncEmpty: 'Nothing in this group.',
       syncNothing: 'Select at least one plugin or the settings patch.',
-      syncDirHint: 'Folder that receives the bundle; created if missing.',
       syncNoGit: 'not under version control',
       syncDirty: 'uncommitted changes',
-      syncHostLabel: 'Install on host',
-      syncChooseHost: 'Choose a computer…',
-      syncInstall: 'Install on host',
-      syncInstalling: 'Installing…',
       syncInstallDone: 'Installed on {host}:',
       syncRestart: 'Restart dsh on {host} to load the new plugins.',
       syncAuthFlag: 'A GitHub key is missing on {host}: add a deploy key for the private repos, then retry.',
@@ -174,14 +170,15 @@ window.__ModuleLoader__.load({
       noMatches: '没有匹配的远程计算机。',
       footerActionLabel: '远程 DSH',
       favoriteAdd: '将 {host} 加入收藏',
-      syncTitle: '同步包',
-      syncLead: '把自制插件和本配置文件的设置补丁复制到一个可带到其他机器的文件夹。来自插件市场的插件只记录在清单中，不复制。',
-      syncDirLabel: '目标文件夹',
       syncExport: '导出同步包',
       syncExporting: '导出中…',
       syncDone: '已导出到 {dir}',
       syncCounts: '已复制 {plugins} 个自制插件；记录 {web} 个市场插件。',
       syncNote: '凭据、.env 文件、会话日志和存储不会被导出。',
+      syncToHostTitle: '同步插件到 {host}',
+      syncToHost: '同步到此主机',
+      syncingHost: '同步中…',
+      syncDirMeta: '同步包文件夹：{dir}',
       syncHomebrewed: '自制插件（会复制）',
       syncRegistry: '市场插件（仅记录）',
       syncRegistryNote: '这些只以 name@version 写入清单；请在目标机器上单独安装。',
@@ -190,13 +187,8 @@ window.__ModuleLoader__.load({
       syncNone: '全不选',
       syncEmpty: '此分组为空。',
       syncNothing: '请至少选择一个插件或设置补丁。',
-      syncDirHint: '接收同步包的文件夹；不存在时会创建。',
       syncNoGit: '未纳入版本控制',
       syncDirty: '有未提交的改动',
-      syncHostLabel: '安装到主机',
-      syncChooseHost: '选择一台计算机…',
-      syncInstall: '安装到主机',
-      syncInstalling: '安装中…',
       syncInstallDone: '已安装到 {host}：',
       syncRestart: '请重启 {host} 上的 dsh 以加载新插件。',
       syncAuthFlag: '{host} 缺少 GitHub 密钥：请为私有仓库添加部署密钥后重试。',
@@ -799,10 +791,11 @@ window.__ModuleLoader__.load({
       const [syncPlugins, setSyncPlugins] = React.useState([])
       const [syncRegistry, setSyncRegistry] = React.useState([])
       const [syncSettings, setSyncSettings] = React.useState(true)
-      const [syncHost, setSyncHost] = React.useState('')
+      const [syncInstallHost, setSyncInstallHost] = React.useState('')
       const [syncInstallBusy, setSyncInstallBusy] = React.useState(false)
       const [syncInstallResult, setSyncInstallResult] = React.useState(null)
       const [syncInstallError, setSyncInstallError] = React.useState('')
+      const [syncInstallErrorHost, setSyncInstallErrorHost] = React.useState('')
       const [copiedHost, setCopiedHost] = React.useState('')
       const [draft, setDraft] = React.useState('')
       const [addBusy, setAddBusy] = React.useState(false)
@@ -1132,29 +1125,45 @@ window.__ModuleLoader__.load({
         void refresh()
       })
 
-      const installSync = async () => {
-        if (syncInstallBusy || syncHost === '') return
+      const installSyncTo = async (host) => {
+        if (syncInstallBusy || host === '') return
         setSyncInstallBusy(true)
+        setSyncInstallHost(host)
         setSyncInstallError('')
+        setSyncInstallErrorHost('')
         setSyncInstallResult(null)
         try {
-          const data = await post('syncInstall', {
-            host: syncHost,
+          const exported = await post('exportSync', {
             dir: syncDir,
             plugins: syncPlugins,
             registry: syncRegistry,
             settings: syncSettings === true,
           })
+          if (typeof exported.dir === 'string' && exported.dir !== '') setSyncDir(exported.dir)
+          setSyncResult({
+            dir: String(exported.dir ?? syncDir),
+            plugins: Array.isArray(exported.plugins) ? exported.plugins : [],
+            registry: Array.isArray(exported.registry) ? exported.registry : [],
+          })
+          const data = await post('syncInstall', {
+            host,
+            dir: exported.dir ?? syncDir,
+            plugins: syncPlugins,
+            registry: syncRegistry,
+            settings: syncSettings === true,
+          })
           setSyncInstallResult({
-            host: String(data.host ?? syncHost),
+            host: String(data.host ?? host),
             installed: Array.isArray(data.installed) ? data.installed : [],
             restartRequired: data.restartRequired === true,
           })
           void refresh()
         } catch (error) {
           setSyncInstallError(errorMessage(error) || t('unknownError'))
+          setSyncInstallErrorHost(host)
         } finally {
           setSyncInstallBusy(false)
+          setSyncInstallHost('')
         }
       }
 
@@ -1261,6 +1270,99 @@ window.__ModuleLoader__.load({
             },
           }, copiedHost === row.host ? t('copied') : t('copyUrl'))),
         h('p', { style: styles.meta }, t('urlHint')))
+
+      const describeHomebrewed = (entry) => {
+        if (entry.kind !== 'git') return t('syncNoGit')
+        const facts = `${String(entry.repo ?? '')} @ ${String(entry.commit ?? '').slice(0, 8)}`
+        return entry.dirty === true ? `${facts} · ${t('syncDirty')}` : facts
+      }
+
+      /** The per-host sync block, shown under the action row of an expanded card. */
+      const renderSyncToHost = (row) => {
+        if (!syncCapable) return null
+        const busy = syncInstallBusy && syncInstallHost === row.host
+        const result = syncInstallResult !== null && syncInstallResult.host === row.host ? syncInstallResult : null
+        const hostError = syncInstallError !== '' && syncInstallErrorHost === row.host ? syncInstallError : ''
+        return h('div', { style: styles.syncBox },
+          h('div', { style: styles.syncGroupHead },
+            h('span', { style: styles.syncGroupTitle }, t('syncToHostTitle', { host: row.host })),
+            h('button', {
+              type: 'button',
+              style: styles.quiet,
+              disabled: syncBusy || syncInstallBusy,
+              onClick: () => {
+                void exportSync()
+              },
+            }, syncBusy ? t('syncExporting') : t('syncExport'))),
+          syncInfo === null
+            ? h('p', { style: styles.meta, role: 'status' }, t('loading'))
+            : h(React.Fragment, null,
+              syncGroup(
+                t('syncHomebrewed'),
+                Array.isArray(syncInfo.homebrewed) ? syncInfo.homebrewed : [],
+                syncPlugins,
+                setSyncPlugins,
+                '',
+                describeHomebrewed,
+                (entry) => entry.kind === 'git',
+              ),
+              syncGroup(
+                t('syncRegistry'),
+                Array.isArray(syncInfo.web) ? syncInfo.web : [],
+                syncRegistry,
+                setSyncRegistry,
+                t('syncRegistryNote'),
+                (entry) => String(entry.version ?? ''),
+              ),
+              h('label', { style: styles.checkRow },
+                h('input', {
+                  type: 'checkbox',
+                  checked: syncSettings === true,
+                  disabled: syncBusy || syncInstallBusy,
+                  style: { accentColor: 'var(--dsw-alias-brand-primary)' },
+                  onChange: () => {
+                    setSyncSettings((value) => value !== true)
+                  },
+                }),
+                h('span', { style: styles.checkLabel }, t('syncSettingsToggle')),
+                h('span', { style: styles.checkMeta }, 'settings/cordis.patch.yml'))),
+          syncDir === '' ? null : h('p', { style: styles.meta }, t('syncDirMeta', { dir: syncDir })),
+          h('div', { style: styles.addRow },
+            h('button', {
+              type: 'button',
+              style: styles.primary,
+              disabled: syncBusy || syncInstallBusy || syncInfo === null,
+              onClick: () => {
+                void installSyncTo(row.host)
+              },
+            }, busy ? t('syncingHost') : t('syncToHost'))),
+          syncResult !== null
+            ? h(React.Fragment, null,
+              h('p', { style: styles.meta }, t('syncDone', { dir: syncResult.dir })),
+              h('p', { style: styles.meta }, t('syncCounts', {
+                plugins: String(syncResult.plugins.length),
+                web: String(syncResult.registry.length),
+              })))
+            : null,
+          result !== null
+            ? h('div', { style: styles.hintBox },
+              h('p', { style: styles.confirmText }, t('syncInstallDone', { host: result.host })),
+              result.installed.some((entry) => entry.authFailed === true)
+                ? h('p', { style: styles.alert, role: 'alert' }, t('syncAuthFlag', { host: result.host }))
+                : null,
+              result.installed.map((entry) => h('p', {
+                key: `${entry.kind ?? 'plugin'}:${entry.name}`,
+                style: entry.ok === true ? styles.meta : styles.alert,
+              }, `${entry.ok === true ? '✓' : '✗'} ${String(entry.name)}${entry.ok === true ? '' : ` — ${String(entry.error ?? '')}`}`)),
+              result.restartRequired === true
+                ? h('p', { style: styles.meta }, t('syncRestart', { host: result.host }))
+                : null)
+            : null,
+          hostError !== ''
+            ? h('p', { style: styles.alert, role: 'alert' }, `${t('errorLabel')}: ${hostError}`)
+            : null,
+          h('p', { style: styles.meta }, t('syncNote')))
+      }
 
       const renderPanel = (row, report, session) => {
         const busyAction = busy[row.host]
@@ -1429,6 +1531,7 @@ window.__ModuleLoader__.load({
                 },
               }, busyAction === 'forget' ? t('forgetting') : t('forget'))
               : null),
+          renderSyncToHost(row),
           confirming
             ? h('div', { style: styles.confirm },
               h('p', { style: styles.confirmText }, t('confirmLocal')),
@@ -1679,7 +1782,8 @@ window.__ModuleLoader__.load({
 
 
       /** One checkbox group of the sync bundle. */
-      const syncGroup = (title, entries, selected, setSelected, note, describe, selectable = () => true) => h('div', { style: styles.syncGroup },
+      function syncGroup(title, entries, selected, setSelected, note, describe, selectable = () => true) {
+        return h('div', { style: styles.syncGroup },
         h('div', { style: styles.syncGroupHead },
           h('span', { style: styles.syncGroupTitle }, title),
           h('button', {
@@ -1713,121 +1817,7 @@ window.__ModuleLoader__.load({
             h('span', { style: styles.checkLabel }, entry.name),
             h('span', { style: styles.checkMeta }, describe(entry)))),
         note === '' ? null : h('p', { style: styles.meta }, note))
-
-      const syncBlock = syncCapable
-        ? h('div', { style: styles.syncBox },
-          h('h3', { style: styles.sectionTitle }, t('syncTitle')),
-          h('p', { style: styles.meta }, t('syncLead')),
-          syncInfo === null
-            ? h('p', { style: styles.meta, role: 'status' }, t('loading'))
-            : h(React.Fragment, null,
-              syncGroup(
-                t('syncHomebrewed'),
-                Array.isArray(syncInfo.homebrewed) ? syncInfo.homebrewed : [],
-                syncPlugins,
-                setSyncPlugins,
-                '',
-                (entry) => {
-                  if (entry.kind !== 'git') return t('syncNoGit')
-                  const facts = `${String(entry.repo ?? '')} @ ${String(entry.commit ?? '').slice(0, 8)}`
-                  return entry.dirty === true ? `${facts} · ${t('syncDirty')}` : facts
-                },
-                (entry) => entry.kind === 'git',
-              ),
-              syncGroup(
-                t('syncRegistry'),
-                Array.isArray(syncInfo.web) ? syncInfo.web : [],
-                syncRegistry,
-                setSyncRegistry,
-                t('syncRegistryNote'),
-                (entry) => String(entry.version ?? ''),
-              ),
-              h('label', { style: styles.checkRow },
-                h('input', {
-                  type: 'checkbox',
-                  checked: syncSettings === true,
-                  disabled: syncBusy,
-                  style: { accentColor: 'var(--dsw-alias-brand-primary)' },
-                  onChange: () => {
-                    setSyncSettings((value) => value !== true)
-                  },
-                }),
-                h('span', { style: styles.checkLabel }, t('syncSettingsToggle')),
-                h('span', { style: styles.checkMeta }, 'settings/cordis.patch.yml')),
-              h('div', { style: styles.field },
-                h('label', { style: styles.label, htmlFor: `${idBase}-sync-dir` }, t('syncDirLabel')),
-                h('div', { style: styles.addRow },
-                  h('input', {
-                    id: `${idBase}-sync-dir`,
-                    style: styles.input,
-                    value: syncDir,
-                    placeholder: t('syncDirLabel'),
-                    spellCheck: false,
-                    autoComplete: 'off',
-                    onChange: (event) => {
-                      setSyncDir(event.target.value)
-                    },
-                  }),
-                  h('button', {
-                    type: 'button',
-                    style: styles.button,
-                    disabled: syncBusy,
-                    onClick: () => {
-                      void exportSync()
-                    },
-                  }, syncBusy ? t('syncExporting') : t('syncExport')))),
-              h('p', { style: styles.meta }, t('syncDirHint')),
-              h('div', { style: styles.field },
-                h('label', { style: styles.label, htmlFor: `${idBase}-sync-host` }, t('syncHostLabel')),
-                h('div', { style: styles.addRow },
-                  h('select', {
-                    id: `${idBase}-sync-host`,
-                    style: styles.select,
-                    value: syncHost,
-                    onChange: (event) => {
-                      setSyncHost(event.target.value)
-                    },
-                  },
-                  h('option', { value: '' }, t('syncChooseHost')),
-                  (hosts.rows ?? []).map((row) => h('option', { key: row.host, value: row.host }, row.host))),
-                  h('button', {
-                    type: 'button',
-                    style: styles.primary,
-                    disabled: syncInstallBusy || syncHost === '',
-                    onClick: () => {
-                      void installSync()
-                    },
-                  }, syncInstallBusy ? t('syncInstalling') : t('syncInstall'))))),
-          syncResult !== null
-            ? h('div', { style: styles.hintBox },
-              h('p', { style: styles.confirmText }, t('syncDone', { dir: syncResult.dir })),
-              h('p', { style: styles.meta }, t('syncCounts', {
-                plugins: String(syncResult.plugins.length),
-                web: String(syncResult.registry.length),
-              })))
-            : null,
-          syncInstallResult !== null
-            ? h('div', { style: styles.hintBox },
-              h('p', { style: styles.confirmText }, t('syncInstallDone', { host: syncInstallResult.host })),
-              syncInstallResult.installed.some((entry) => entry.authFailed === true)
-                ? h('p', { style: styles.alert, role: 'alert' }, t('syncAuthFlag', { host: syncInstallResult.host }))
-                : null,
-              syncInstallResult.installed.map((entry) => h('p', {
-                key: `${entry.kind ?? 'plugin'}:${entry.name}`,
-                style: entry.ok === true ? styles.meta : styles.alert,
-              }, `${entry.ok === true ? '✓' : '✗'} ${String(entry.name)}${entry.ok === true ? '' : ` — ${String(entry.error ?? '')}`}`)),
-              syncInstallResult.restartRequired === true
-                ? h('p', { style: styles.meta }, t('syncRestart', { host: syncInstallResult.host }))
-                : null)
-            : null,
-          syncInstallError !== ''
-            ? h('p', { style: styles.alert, role: 'alert' }, `${t('errorLabel')}: ${syncInstallError}`)
-            : null,
-          syncError !== ''
-            ? h('p', { style: styles.alert, role: 'alert' }, `${t('errorLabel')}: ${syncError}`)
-            : null,
-          h('p', { style: styles.meta }, t('syncNote')))
-        : null
+      }
 
       return h('section', { style: styles.page, 'aria-labelledby': `${idBase}-heading` },
         h('style', null,
@@ -1852,7 +1842,6 @@ window.__ModuleLoader__.load({
             },
           }, manualRefreshing ? t('refreshing') : t('refresh'))),
         content,
-        syncBlock,
         h('p', { style: styles.footer }, t('footer')))
     }
 

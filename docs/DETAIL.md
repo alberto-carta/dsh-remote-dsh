@@ -44,13 +44,13 @@ The address exchanges the remote launch token for the remote GUI's signed cookie
 
 ## Sync bundle
 
-The bottom of the page exports this profile for another machine as a manifest of versioned references, not copied sources:
+Each expanded host card carries a **Sync plugins to `<host>`** block below its action row. The selection is a manifest of versioned references, not copied sources:
 
-- **Homebrewed** — every plugin installed with `link:`/`file:` is inspected with git: repository URL, current commit, branch, and whether the working tree is dirty. Only git-backed plugins can be selected. The bundle records `repo @ commit`; uncommitted changes are flagged, and a plugin with no `origin` is listed as not under version control.
+- **Homebrewed** — every plugin installed with `link:`/`file:` is inspected with git: repository URL, current commit, branch, and whether the working tree is dirty. Only git-backed plugins can be selected. Uncommitted changes are flagged, and a plugin with no `origin` is listed as not under version control.
 - **Registry** — plugins from npm are recorded as `name@version` only.
 - **Settings** — the profile patch can be included with its own checkbox.
 
-`Export bundle` writes `manifest.json`, `README.md`, and optionally `settings/cordis.patch.yml`. `Install on host` then clones or fast-resets each recorded commit into `~/.dsh/remote-dsh/repos/<name>` on that machine, runs `dsh plugin --profile web add` for it, appends the bundle name to that profile's list, installs selected registry plugins, and applies the settings patch with a `.bak` of the previous file. Plugins load on that machine's next `dsh` start.
+**Export bundle** writes `manifest.json`, `README.md`, and optionally `settings/cordis.patch.yml`; **Sync to this host** exports and then installs for that machine: it clones or fast-resets each recorded commit into `~/.dsh/remote-dsh/repos/<name>`, runs `dsh plugin --profile web add` for it, appends the bundle name to that profile's list, installs selected registry plugins, and applies the settings patch with a `.bak` of the previous file. Plugins load on that machine's next `dsh` start.
 
 If a clone fails for authentication, the result names it: **GitHub key is not present on `<host>`** (or not authorised for that repo), and the fix is a deploy key for the private repository, or an SSH key registered to the account on that machine.
 

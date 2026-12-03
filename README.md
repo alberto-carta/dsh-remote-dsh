@@ -25,23 +25,22 @@ Open that address in a tab: it exchanges the remote launch token for the remote 
 
 ## Sync bundle
 
-The page ends with a **Sync bundle** section. Plugins travel as versioned references, not copied sources: every homebrewed plugin must be a git repository with an `origin`, and the bundle records `repo @ commit` for each one. Registry plugins are recorded as `name@version`. Settings travel separately, as the profile patch.
+Expand a host card and the **Sync plugins to `<host>`** block sits right below its action row, under Update. Plugins travel as versioned references, not copied sources: every homebrewed plugin must be a git repository with an `origin`, and the bundle records `repo @ commit` for each one. Registry plugins are recorded as `name@version`. Settings travel separately, as the profile patch.
 
 - **Homebrewed** rows show the repo and short commit, and are flagged when the working tree has uncommitted changes. A plugin that is not under version control is listed but cannot be selected — push it to GitHub first.
 - **Registry** rows are recorded only; nothing is copied.
 - **Include the profile settings patch** adds `settings/cordis.patch.yml` to the bundle.
 - Each group has **All**/**None**; only checked items go into the bundle.
+- **Export bundle** writes the bundle to the folder shown under the button; **Sync to this host** exports and installs in one step for that machine.
 
-**Export bundle** writes `manifest.json`, a human-readable `README.md`, and optionally `settings/cordis.patch.yml`. No plugin sources are copied, and credentials, `.env` files, session logs, and storage never leave the machine.
-
-**Install on host** applies the bundle to a computer chosen from the list:
+The install step:
 
 1. each git plugin is cloned into `~/.dsh/remote-dsh/repos/<name>` (or `git fetch` + hard reset to the recorded commit when it already exists there),
 2. it is installed into that host's Web profile with `dsh plugin --profile web add <path>` and appended to that profile's bundle list,
 3. selected registry plugins are installed by `name@version`,
 4. the settings patch is copied only when it was exported and selected, keeping the remote's previous file as `.bak`.
 
-The commit is pinned, so installing the same bundle twice is idempotent. A failure caused by missing credentials is reported explicitly: **"GitHub key is not present on <host> or is not authorised for <repo>"**, which means that machine needs a deploy key (or an SSH key registered to GitHub) before the clone can succeed. New plugins load when that machine's `dsh` restarts, so the result says so.
+The commit is pinned, so syncing the same bundle twice is idempotent. A failure caused by missing credentials is reported explicitly: **"GitHub key is not present on `<host>` or is not authorised for `<repo>`"**, which means that machine needs a deploy key (or an SSH key registered to GitHub) before the clone can succeed. New plugins load when that machine's `dsh` restarts, so the result says so.
 
 ## Agent tool
 

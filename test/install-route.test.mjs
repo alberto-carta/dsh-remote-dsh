@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { classifyInstallation, createEngine, parseRunRecords, sessionSnapshot } from '../index.js'
+import { DSH_PROCESS_PATTERN, classifyInstallation, createEngine, parseRunRecords, sessionSnapshot } from '../index.js'
 
 /** A spawn stand-in that answers ssh/npm calls from a scripted responder. */
 function fakeSpawn(responder) {
@@ -124,4 +124,9 @@ test('launch records parse one-line JSON and ignore foreign lines', () => {
   assert.equal(records.length, 1)
   assert.equal(records[0].pid, 4123)
   assert.equal(records[0].port, 3080)
+})
+
+test('the process pattern is a valid pgrep argument', () => {
+  assert.equal(DSH_PROCESS_PATTERN.startsWith('-'), false)
+  assert.match(DSH_PROCESS_PATTERN, /\[d\]sh/)
 })

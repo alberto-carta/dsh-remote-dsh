@@ -78,12 +78,18 @@ const LOCATE_SCRIPT = [
 ].join('; ')
 
 /**
+ * pgrep pattern for Web Hosts; the bracket keeps pgrep from matching its own
+ * command line and from parsing the leading "--profile" as an option.
+ */
+export const DSH_PROCESS_PATTERN = '[d]sh .*--profile web'
+
+/**
  * Remote script that stops every `dsh --profile web` process and clears the
  * launch pid files. The pattern is assembled at run time so the script's own
  * command line never matches it.
  */
 const KILL_SCRIPT = [
-  'pat="--profile"" web"',
+  `pat='${DSH_PROCESS_PATTERN}'`,
   'pids="$(pgrep -f "$pat" 2>/dev/null)"',
   'n=0',
   'if [ -n "$pids" ]; then n="$(printf "%s\\n" "$pids" | grep -c .)"; for pid in $pids; do printf "PID %s\\n" "$pid"; done; kill $pids 2>/dev/null; sleep 1; kill -9 $pids 2>/dev/null; fi',
@@ -1413,7 +1419,7 @@ export function createEngine(options = {}) {
     const sessions = await remoteSessions(host)
     const processResult = await runSsh(
       host,
-      remoteCommand(probed.prefix ?? 'bash -lc', 'pgrep -f "--profile"" web" 2>/dev/null || true'),
+      remoteCommand(probed.prefix ?? 'bash -lc', `pgrep -f "${DSH_PROCESS_PATTERN}" 2>/dev/null || true`),
       { timeoutMs: 30_000 },
     )
     const processes = String(processResult.stdout ?? '')

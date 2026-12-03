@@ -1326,6 +1326,21 @@ window.__ModuleLoader__.load({
             delete next[host]
             return next
           })
+          // The sessions block is the thing that just lost every entry.
+          setSessionLists((previous) => {
+            if (previous[host] === undefined) return previous
+            const next = { ...previous }
+            delete next[host]
+            return next
+          })
+          setSessionSelection((previous) => {
+            if (previous[host] === undefined) return previous
+            const next = { ...previous }
+            delete next[host]
+            return next
+          })
+          setAttachNotice((previous) => (previous !== null && previous.host === host ? null : previous))
+          void loadSessions(host)
           void refresh()
           void checkHost(host)
         })

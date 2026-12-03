@@ -93,7 +93,7 @@ const KILL_SCRIPT = [
   'pids="$(pgrep -f "$pat" 2>/dev/null)"',
   'n=0',
   'if [ -n "$pids" ]; then n="$(printf "%s\\n" "$pids" | grep -c .)"; for pid in $pids; do printf "PID %s\\n" "$pid"; done; kill $pids 2>/dev/null; sleep 1; kill -9 $pids 2>/dev/null; fi',
-  'rm -rf "$HOME/.cache/dsh-remote-dsh"',
+  'rm -rf "$HOME/.cache/dsh-remote-dsh" "$HOME/.dsh/remote-dsh/run"',
   'printf "killed=%s\\n" "$n"',
 ].join('; ')
 

@@ -1402,7 +1402,7 @@ export function createEngine(options = {}) {
         port: Number(record.port) || null,
         url: typeof record.url === 'string' ? record.url : '',
         startedAt: Number(record.startedAt) || null,
-        ssh: record.ssh === true,
+        ssh: record.launchedThroughSsh === true,
         persistent: record.persistent === true,
         hostname: typeof record.hostname === 'string' ? record.hostname : '',
         profile: typeof record.profile === 'string' ? record.profile : '',

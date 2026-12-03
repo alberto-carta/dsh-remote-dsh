@@ -334,6 +334,66 @@ export function mergePatches(localText, remoteText, syncedNames) {
 }
 
 /**
+ * Linked (homebrewed) plugins from a remote profile manifest.
+ * @param {any} profile - parsed profile package.json.
+ * @returns {Array<{ name: string, path: string }>}
+ */
+export function remoteLinkPlugins(profile) {
+  const dependencies = profile && typeof profile === 'object' ? profile.dependencies : null
+  if (dependencies === null || typeof dependencies !== 'object') return []
+  const plugins = []
+  for (const [name, spec] of Object.entries(dependencies)) {
+    if (typeof spec !== 'string') continue
+    if (!spec.startsWith('link:') && !spec.startsWith('file:')) continue
+    const path = spec.slice(spec.indexOf(':') + 1)
+    if (typeof path === 'string' && path !== '') plugins.push({ name, path })
+  }
+  return plugins
+}
+
+/**
+ * Parse the remote repo-fact lines printed by the pull script.
+ * @param {string} text - TSV lines `REPO path repo head dirty` or `NONGIT path`.
+ */
+export function parseRepoFacts(text) {
+  const facts = new Map()
+  for (const rawLine of String(text ?? '').split('\n')) {
+    const line = rawLine.trim()
+    if (line === '') continue
+    const parts = line.split('\t')
+    if (parts[0] === 'REPO' && parts.length >= 5) {
+      facts.set(parts[1], {
+        path: parts[1],
+        repo: parts[2],
+        head: parts[3],
+        dirty: parts[4] !== '0',
+      })
+    } else if (parts[0] === 'NONGIT' && parts.length >= 2) {
+      facts.set(parts[1], null)
+    }
+  }
+  return facts
+}
+
+/**
+ * Decide what pulling one host means for the local checkouts.
+ * @param {{ remotePlugins: Array<{ name: string, path: string, repo: string, head: string, dirty: boolean }>, localPlugins: Array<{ name: string, kind: string, repo: string | null, commit: string | null, dirty: boolean, path: string }> }} input
+ */
+export function planPullActions({ remotePlugins, localPlugins }) {
+  const byRepo = new Map()
+  for (const plugin of localPlugins) {
+    if (plugin.kind === 'git' && typeof plugin.repo === 'string' && plugin.repo !== '') byRepo.set(plugin.repo, plugin)
+  }
+  return remotePlugins.map((remote) => {
+    const local = remote.repo ? byRepo.get(remote.repo) ?? null : null
+    if (local === null) return { name: remote.name, remote, local: null, action: 'clone' }
+    if (local.dirty === true) return { name: remote.name, remote, local, action: 'conflict', reason: 'local checkout has uncommitted changes' }
+    if (local.commit === remote.head) return { name: remote.name, remote, local, action: 'unchanged' }
+    return { name: remote.name, remote, local, action: 'update' }
+  })
+}
+
+/**
  * Build the engine over injectable process primitives, so tests can run it
  * without a Cordis Context.
  * @param {{
@@ -428,6 +488,15 @@ export function createEngine(options = {}) {
       ? environment.DSH_PROFILE
       : 'web'
     return join(dshHome, 'profiles', profile)
+  }
+
+  /** Where a pulled plugin checkout goes when the caller does not choose. */
+  function defaultPullDirectory() {
+    const explicit = environment.DSH_PULL_DIR
+    if (typeof explicit === 'string' && explicit !== '') return explicit
+    const funProjects = join(home, 'Documents_shared', 'Projects', 'Fun_projects')
+    if (existsSync(funProjects)) return join(funProjects, 'Deepseek_harness', 'Pulled')
+    return join(dirname(savedHostsPath()), 'pulled')
   }
 
   /** Where an exported sync bundle goes when the caller does not choose. */
@@ -1008,6 +1077,143 @@ export function createEngine(options = {}) {
       bundlesUpdated,
       restartRequired: changed,
     }
+  }
+
+  /**
+   * Pull the other machine's plugins into this profile: linked plugins are
+   * matched to local checkouts by repository URL, fast-forwarded to the remote
+   * commit, and cloned into the pull folder when they are not here yet. An
+   * optional settings pull merges the remote patch, keeping this machine's
+   * entries for plugins whose options are not synced.
+   * @param {string} rawHost - SSH destination.
+   * @param {{ settings?: boolean, withoutOptions?: string[], pullDir?: string }} [options]
+   */
+  async function syncPull(rawHost, options = {}) {
+    const host = requireHost(rawHost)
+    const probed = await probeDsh(host)
+    if (probed.sshError !== undefined) throw new Error(`SSH to ${host} failed: ${probed.sshError}`)
+    if (probed.version === null) {
+      throw new Error(`DeepSeek Harness is not installed on ${host}. Install it on that machine before pulling.`)
+    }
+    const prefix = probed.prefix ?? 'bash -lc'
+    const profileDir = await remoteProfileDirectory(host, prefix)
+    const homeDir = await remoteHome(host, prefix)
+    const profileResult = await runSsh(host, remoteCommand(prefix, `cat ${shellQuote(join(profileDir, 'package.json'))}`), { timeoutMs: 30_000 })
+    let profile = null
+    try {
+      profile = JSON.parse(profileResult.stdout)
+    } catch {
+      profile = null
+    }
+    if (profile === null) throw new Error(`Could not read the profile on ${host}.`)
+    const patchResult = await runSsh(host, remoteCommand(prefix, `cat ${shellQuote(join(profileDir, 'cordis.patch.yml'))} 2>/dev/null`), { timeoutMs: 30_000 })
+    const remotePatch = patchResult.stdout ?? ''
+    const linked = remoteLinkPlugins(profile)
+    const resolveRemotePath = (path) => {
+      if (path.startsWith('/')) return path
+      if (path.startsWith('~/')) return `${homeDir}/${path.slice(2)}`
+      return `${profileDir}/${path}`
+    }
+    const facts = new Map()
+    const safePaths = linked.map((plugin) => resolveRemotePath(plugin.path)).filter((path) => !/[\t\n]/u.test(path))
+    if (safePaths.length > 0) {
+      const script = `for p in ${safePaths.map((path) => shellQuote(path)).join(' ')}; do if [ -d "$p/.git" ]; then printf 'REPO\t%s\t%s\t%s\t%s\n' "$p" "$(git -C "$p" remote get-url origin 2>/dev/null)" "$(git -C "$p" rev-parse HEAD 2>/dev/null)" "$(git -C "$p" status --porcelain 2>/dev/null | wc -l | tr -d ' ')"; else printf 'NONGIT\t%s\n' "$p"; fi; done`
+      const result = await runSsh(host, remoteCommand(prefix, script), { timeoutMs: 120_000 })
+      for (const [key, value] of parseRepoFacts(result.stdout)) facts.set(key, value)
+    }
+    const remotePlugins = linked.map((plugin) => {
+      const path = resolveRemotePath(plugin.path)
+      const fact = facts.get(path)
+      return {
+        name: plugin.name,
+        path,
+        repo: fact === null || fact === undefined ? '' : fact.repo,
+        head: fact === null || fact === undefined ? '' : fact.head,
+        dirty: fact === null || fact === undefined ? false : fact.dirty,
+      }
+    })
+    const localInventory = await syncInventory()
+    const plan = planPullActions({ remotePlugins, localPlugins: localInventory.homebrewed })
+    const pullRoot = typeof options.pullDir === 'string' && options.pullDir.trim() !== ''
+      ? resolve(options.pullDir.trim())
+      : defaultPullDirectory()
+    const results = []
+    let changed = false
+    const slug = (name) => String(name).replace(/^@/, '').replace(/[^A-Za-z0-9._-]+/g, '__')
+    for (const entry of plan) {
+      if (entry.action === 'unchanged') {
+        results.push({ name: entry.name, ok: true, status: 'unchanged' })
+        continue
+      }
+      if (entry.action === 'conflict') {
+        results.push({ name: entry.name, ok: false, status: 'conflict', error: entry.reason })
+        continue
+      }
+      if (entry.action === 'update') {
+        const fetched = await runCommand('git', ['-C', entry.local.path, 'fetch', '--quiet', 'origin'], { timeoutMs: 180_000 })
+        if (fetched.code !== 0) {
+          results.push({ name: entry.name, ok: false, status: 'error', error: errorDetail(fetched.stderr) })
+          continue
+        }
+        const merged = await runCommand('git', ['-C', entry.local.path, 'merge', '--ff-only', entry.remote.head], { timeoutMs: 180_000 })
+        if (merged.code !== 0) {
+          results.push({ name: entry.name, ok: false, status: 'conflict', error: 'the local branch cannot fast-forward to the remote commit' })
+          continue
+        }
+        changed = true
+        results.push({ name: entry.name, ok: true, status: 'updated', from: entry.local.commit, to: entry.remote.head })
+        continue
+      }
+      const destination = join(pullRoot, slug(entry.name))
+      if (existsSync(destination)) {
+        results.push({ name: entry.name, ok: false, status: 'conflict', error: `target already exists at ${destination}` })
+        continue
+      }
+      const cloned = await runCommand('git', ['clone', '--quiet', entry.remote.repo, destination], { timeoutMs: 600_000, cwd: home })
+      if (cloned.code !== 0) {
+        results.push({ name: entry.name, ok: false, status: 'error', error: errorDetail(cloned.stderr) })
+        continue
+      }
+      changed = true
+      results.push({ name: entry.name, ok: true, status: 'cloned', path: destination })
+    }
+    const remoteDeps = profile && typeof profile === 'object' && profile.dependencies && typeof profile.dependencies === 'object'
+      ? profile.dependencies
+      : {}
+    const registry = localInventory.web
+      .map((plugin) => {
+        const spec = remoteDeps[plugin.name]
+        return typeof spec === 'string'
+          ? { name: plugin.name, local: plugin.version, remote: spec, differs: plugin.version !== spec }
+          : null
+      })
+      .filter((entry) => entry !== null)
+    let settingsApplied = false
+    let settingsBackup = null
+    if (options.settings === true && remotePatch.trim() !== '') {
+      const localPatchPath = join(localInventory.profileDir, 'cordis.patch.yml')
+      let localPatch = ''
+      try {
+        localPatch = await readFile(localPatchPath, 'utf8')
+      } catch {
+        localPatch = ''
+      }
+      const withoutOptions = Array.isArray(options.withoutOptions) ? options.withoutOptions : []
+      const syncedNames = [...patchNames(remotePatch)].filter((name) => !withoutOptions.includes(name))
+      const merged = mergePatches(remotePatch, localPatch, syncedNames)
+      const mergedHash = createHash('sha256').update(merged).digest('hex')
+      const localHash = localPatch === '' ? null : createHash('sha256').update(localPatch).digest('hex')
+      if (mergedHash !== localHash) {
+        if (localPatch !== '') {
+          settingsBackup = `${localPatchPath}.bak-pull`
+          await writeFile(settingsBackup, localPatch, 'utf8')
+        }
+        await writeFile(localPatchPath, merged, 'utf8')
+        settingsApplied = true
+        changed = true
+      }
+    }
+    return { host, profileDir, pullRoot, results, registry, settingsApplied, settingsBackup, changed }
   }
 
   /**
@@ -2042,6 +2248,7 @@ export function createEngine(options = {}) {
     syncInventory,
     exportSyncBundle,
     syncInstall,
+    syncPull,
     remember,
     forget,
     updateRemote,
@@ -2135,6 +2342,16 @@ export function apply(ctx) {
           case 'syncInventory':
             write(200, { ok: true, inventory: await engine.syncInventory() })
             return
+          case 'syncPull':
+            write(200, {
+              ok: true,
+              ...(await engine.syncPull(String(body.host ?? ''), {
+                settings: body.settings === true,
+                withoutOptions: body.withoutOptions,
+                pullDir: body.pullDir,
+              })),
+            })
+            return
           case 'syncInstall':
             write(200, {
               ok: true,
@@ -2183,14 +2400,14 @@ export function apply(ctx) {
 
   ctx.effect(() => ctx.tools.register({
     name: 'remote_dsh',
-    description: 'Work with the remote computers this machine can reach over SSH, from DeepSeek Harness. Actions: `list` returns the hosts from ~/.ssh/config plus hosts added on the Settings page, with their known DSH versions and session state; `check` probes one host and reports SSH reachability, that host\'s DSH version against this installation, how DSH is installed there (npm, pnpm, Homebrew, or the DeepSeek Harness app), and install hints when it is missing; `connect` runs that check and refuses with "DeepSeek Harness is not installed on <host>" when that machine has no DSH, otherwise starts its DSH Web GUI and returns a ready `http://127.0.0.1:<port>/?token=...` URL to open; `disconnect` stops the tunnel and the remote DSH this plugin started; `favorite` stars or unstars a host, and starred hosts sort first; `syncInventory` reports the profile homebrewed (linked) plugins with their source folders, its registry plugins with versions, and the settings patch, while `exportSync` writes a manifest bundle that references homebrewed plugins by repository and commit and records registry plugins by version (no sources are copied, and credentials never leave the machine), while `syncInstall` applies that bundle to a host: it clones or fast-resets each git plugin, installs it into that machine Web profile, appends it to the profile bundle list, optionally copies the settings patch with a backup, and reports when a GitHub key is missing; `remember` and `forget` add or remove a host from the Settings list without touching ~/.ssh/config; `killAll` stops every \`dsh --profile web\` session on that machine, including ones this plugin did not start, and clears its launch pid files (the Desktop app host process keeps running); `updateRemote` updates another machine through the route that installed DSH there (npm, pnpm, or Homebrew cask) and refuses for app-bundle installs, whose own updater must run; `updateLocal` installs the latest DSH for this installation (restart dsh afterwards). The returned URL contains the remote launch token: show it to the user, do not send it anywhere else.',
+    description: 'Work with the remote computers this machine can reach over SSH, from DeepSeek Harness. Actions: `list` returns the hosts from ~/.ssh/config plus hosts added on the Settings page, with their known DSH versions and session state; `check` probes one host and reports SSH reachability, that host\'s DSH version against this installation, how DSH is installed there (npm, pnpm, Homebrew, or the DeepSeek Harness app), and install hints when it is missing; `connect` runs that check and refuses with "DeepSeek Harness is not installed on <host>" when that machine has no DSH, otherwise starts its DSH Web GUI and returns a ready `http://127.0.0.1:<port>/?token=...` URL to open; `disconnect` stops the tunnel and the remote DSH this plugin started; `favorite` stars or unstars a host, and starred hosts sort first; `syncInventory` reports the profile homebrewed (linked) plugins with their source folders, its registry plugins with versions, and the settings patch, while `exportSync` writes a manifest bundle that references homebrewed plugins by repository and commit and records registry plugins by version (no sources are copied, and credentials never leave the machine), while `syncPull` is the other direction: it reads that host profile, fast-forwards matching local checkouts to the host commits, clones linked plugins that are not here into the pull folder, reports registry version differences, and can merge the host settings patch (keeping this machine entries for plugins listed in `withoutOptions`); `syncInstall` applies that bundle to a host: it clones or fast-resets each git plugin, installs it into that machine Web profile, appends it to the profile bundle list, optionally copies the settings patch with a backup, and reports when a GitHub key is missing; `remember` and `forget` add or remove a host from the Settings list without touching ~/.ssh/config; `killAll` stops every \`dsh --profile web\` session on that machine, including ones this plugin did not start, and clears its launch pid files (the Desktop app host process keeps running); `updateRemote` updates another machine through the route that installed DSH there (npm, pnpm, or Homebrew cask) and refuses for app-bundle installs, whose own updater must run; `updateLocal` installs the latest DSH for this installation (restart dsh afterwards). The returned URL contains the remote launch token: show it to the user, do not send it anywhere else.',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
         action: {
           type: 'string',
-          enum: ['list', 'check', 'connect', 'disconnect', 'killAll', 'favorite', 'syncInventory', 'exportSync', 'syncInstall', 'remember', 'forget', 'updateRemote', 'updateLocal'],
+          enum: ['list', 'check', 'connect', 'disconnect', 'killAll', 'favorite', 'syncInventory', 'exportSync', 'syncInstall', 'syncPull', 'remember', 'forget', 'updateRemote', 'updateLocal'],
           description: 'Operation to perform.',
         },
         host: {
@@ -2217,7 +2434,16 @@ export function apply(ctx) {
         },
         settings: {
           type: 'boolean',
-          description: 'For `exportSync`/`syncInstall`: include or apply settings/cordis.patch.yml. Defaults to true.',
+          description: 'For `exportSync`/`syncInstall`/`syncPull`: include, apply, or pull settings/cordis.patch.yml. Defaults to false for `syncPull` and true elsewhere.',
+        },
+        withoutOptions: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Plugin names whose settings entries stay machine-local, in either direction.',
+        },
+        pullDir: {
+          type: 'string',
+          description: 'For `syncPull`: folder that receives cloned plugins that are not checked out here yet.',
         },
       },
       required: ['action'],
@@ -2245,6 +2471,16 @@ export function apply(ctx) {
       if (action === 'disconnect') return { ok: true, ...(await engine.disconnect(host)) }
       if (action === 'killAll') return { ok: true, ...(await engine.killAllSessions(host)) }
       if (action === 'syncInventory') return { ok: true, inventory: await engine.syncInventory() }
+      if (action === 'syncPull') {
+        return {
+          ok: true,
+          ...(await engine.syncPull(host, {
+            settings: args?.settings === true,
+            withoutOptions: args?.withoutOptions,
+            pullDir: args?.pullDir,
+          })),
+        }
+      }
       if (action === 'syncInstall') {
         return {
           ok: true,

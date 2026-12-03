@@ -47,6 +47,18 @@ window.__ModuleLoader__.load({
       syncNote: 'Credentials, .env files, session logs, and storage are never exported.',
       syncOptions: 'options',
       syncOptionsHint: 'Sync this plugin settings entries with it. Uncheck to keep the other machine own options (for example a different theme).',
+      pullFromHost: 'Pull from this host',
+      pullConfirm: 'Pull the plugin commits and settings from {host}? Local checkouts fast-forward only; a dirty local checkout is left untouched.',
+      pullConfirmButton: 'Pull',
+      pulling: 'Pulling…',
+      pullDone: 'Pulled from {host}:',
+      pullUnchanged: 'already up to date',
+      pullUpdated: 'updated {from} → {to}',
+      pullCloned: 'cloned to {path} (install it from Plugins → Add plugin)',
+      pullConflict: 'conflict: {reason}',
+      pullRegistry: 'registry: {name} is {local} here, {remote} there',
+      pullSettings: 'settings merged from the host (backup kept)',
+      pullNoChanges: 'Nothing changed.',
       syncToHostTitle: 'Sync plugins to {host}',
       syncToHost: 'Sync to this host',
       syncingHost: 'Syncing…',
@@ -179,6 +191,18 @@ window.__ModuleLoader__.load({
       syncNote: '凭据、.env 文件、会话日志和存储不会被导出。',
       syncOptions: '选项',
       syncOptionsHint: '连同该插件的设置条目一起同步。取消勾选可保留另一台机器自己的选项（例如不同的主题）。',
+      pullFromHost: '从该主机拉取',
+      pullConfirm: '从 {host} 拉取插件提交与设置？本地检出只做快进合并；有未提交改动的本地检出会跳过。',
+      pullConfirmButton: '拉取',
+      pulling: '拉取中…',
+      pullDone: '已从 {host} 拉取：',
+      pullUnchanged: '已是最新',
+      pullUpdated: '已更新 {from} → {to}',
+      pullCloned: '已克隆到 {path}（请在 插件 → 添加插件 中安装）',
+      pullConflict: '冲突：{reason}',
+      pullRegistry: '市场插件：{name} 本地 {local}，远端 {remote}',
+      pullSettings: '已合并该主机的设置（保留备份）',
+      pullNoChanges: '没有变化。',
       syncToHostTitle: '同步插件到 {host}',
       syncToHost: '同步到此主机',
       syncingHost: '同步中…',
@@ -809,6 +833,11 @@ window.__ModuleLoader__.load({
       const [syncInstallResult, setSyncInstallResult] = React.useState(null)
       const [syncInstallError, setSyncInstallError] = React.useState('')
       const [syncInstallErrorHost, setSyncInstallErrorHost] = React.useState('')
+      const [confirmPull, setConfirmPull] = React.useState({})
+      const [pullBusy, setPullBusy] = React.useState(false)
+      const [pullResult, setPullResult] = React.useState(null)
+      const [pullError, setPullError] = React.useState('')
+      const [pullErrorHost, setPullErrorHost] = React.useState('')
       const [copiedHost, setCopiedHost] = React.useState('')
       const [draft, setDraft] = React.useState('')
       const [addBusy, setAddBusy] = React.useState(false)
@@ -1183,6 +1212,35 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const pullFromHost = async (host) => {
+        setConfirmPull((previous) => ({ ...previous, [host]: false }))
+        if (pullBusy) return
+        setPullBusy(true)
+        setPullError('')
+        setPullErrorHost('')
+        setPullResult(null)
+        try {
+          const data = await post('syncPull', {
+            host,
+            settings: syncSettings === true,
+            withoutOptions: syncWithoutOptions,
+          })
+          setPullResult({
+            host,
+            results: Array.isArray(data.results) ? data.results : [],
+            registry: Array.isArray(data.registry) ? data.registry : [],
+            settingsApplied: data.settingsApplied === true,
+            changed: data.changed === true,
+          })
+          void refresh()
+        } catch (error) {
+          setPullError(errorMessage(error) || t('unknownError'))
+          setPullErrorHost(host)
+        } finally {
+          setPullBusy(false)
+        }
+      }
+
       const toggleName = (list, setList, name) => {
         setList(list.includes(name) ? list.filter((entry) => entry !== name) : [...list, name])
       }
@@ -1294,6 +1352,19 @@ window.__ModuleLoader__.load({
           }, copiedHost === row.host ? t('copied') : t('copyUrl'))),
         h('p', { style: styles.meta }, t('urlHint')))
 
+      const pullStatusText = (entry) => {
+        if (entry.status === 'unchanged') return t('pullUnchanged')
+        if (entry.status === 'updated') {
+          return t('pullUpdated', {
+            from: String(entry.from ?? '').slice(0, 8),
+            to: String(entry.to ?? '').slice(0, 8),
+          })
+        }
+        if (entry.status === 'cloned') return t('pullCloned', { path: String(entry.path ?? '') })
+        if (entry.status === 'conflict') return t('pullConflict', { reason: String(entry.error ?? '') })
+        return String(entry.error ?? t('unknownError'))
+      }
+
       const describeHomebrewed = (entry) => {
         if (entry.kind !== 'git') return t('syncNoGit')
         const facts = `${String(entry.repo ?? '')} @ ${String(entry.commit ?? '').slice(0, 8)}`
@@ -1358,7 +1429,57 @@ window.__ModuleLoader__.load({
               onClick: () => {
                 void installSyncTo(row.host)
               },
-            }, busy ? t('syncingHost') : t('syncToHost'))),
+            }, busy ? t('syncingHost') : t('syncToHost')),
+            h('button', {
+              type: 'button',
+              style: styles.button,
+              disabled: pullBusy || syncInfo === null,
+              onClick: () => {
+                setConfirmPull((previous) => ({ ...previous, [row.host]: true }))
+              },
+            }, pullBusy ? t('pulling') : t('pullFromHost'))),
+          confirmPull[row.host] === true
+            ? h('div', { style: styles.confirm },
+              h('p', { style: styles.confirmText }, t('pullConfirm', { host: row.host })),
+              h('div', { style: styles.actions },
+                h('button', {
+                  type: 'button',
+                  style: styles.button,
+                  disabled: pullBusy,
+                  onClick: () => {
+                    setConfirmPull((previous) => ({ ...previous, [row.host]: false }))
+                  },
+                }, t('cancel')),
+                h('button', {
+                  type: 'button',
+                  style: styles.primary,
+                  disabled: pullBusy,
+                  onClick: () => {
+                    void pullFromHost(row.host)
+                  },
+                }, t('pullConfirmButton'))))
+            : null,
+          pullResult !== null && pullResult.host === row.host
+            ? h('div', { style: styles.hintBox },
+              h('p', { style: styles.confirmText }, t('pullDone', { host: row.host })),
+              pullResult.results.map((entry) => h('p', {
+                key: `pull:${entry.name}`,
+                style: entry.ok === true ? styles.meta : styles.alert,
+              }, `${entry.ok === true ? '✓' : '✗'} ${String(entry.name)} — ${pullStatusText(entry)}`)),
+              pullResult.registry.filter((entry) => entry.differs === true).map((entry) => h('p', {
+                key: `pull-registry:${entry.name}`,
+                style: styles.meta,
+              }, t('pullRegistry', {
+                name: entry.name,
+                local: String(entry.local ?? ''),
+                remote: String(entry.remote ?? ''),
+              }))),
+              pullResult.settingsApplied === true ? h('p', { style: styles.meta }, t('pullSettings')) : null,
+              pullResult.changed !== true ? h('p', { style: styles.meta }, t('pullNoChanges')) : null)
+            : null,
+          pullError !== '' && pullErrorHost === row.host
+            ? h('p', { style: styles.alert, role: 'alert' }, `${t('errorLabel')}: ${pullError}`)
+            : null,
           syncResult !== null
             ? h(React.Fragment, null,
               h('p', { style: styles.meta }, t('syncDone', { dir: syncResult.dir })),

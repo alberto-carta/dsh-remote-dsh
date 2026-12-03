@@ -7,7 +7,10 @@ import {
   createEngine,
   filterPatch,
   mergePatches,
+  parseRepoFacts,
   patchNames,
+  planPullActions,
+  remoteLinkPlugins,
   splitPatch,
 } from '../index.js'
 
@@ -109,4 +112,42 @@ test('exportSyncBundle omits the options of an excluded plugin', async () => {
   } finally {
     await rm(root, { recursive: true, force: true })
   }
+})
+
+test('pull planning matches local checkouts by repository URL', () => {
+  const remotePlugins = [
+    { name: '@local/alpha', path: '/r/alpha', repo: 'git@github.com:x/alpha.git', head: 'commit-b', dirty: false },
+    { name: '@local/beta', path: '/r/beta', repo: 'git@github.com:x/beta.git', head: 'commit-c', dirty: false },
+    { name: '@local/gamma', path: '/r/gamma', repo: 'git@github.com:x/gamma.git', head: 'commit-d', dirty: false },
+    { name: '@local/delta', path: '/r/delta', repo: 'git@github.com:x/delta.git', head: 'commit-e', dirty: false },
+  ]
+  const localPlugins = [
+    { name: '@local/alpha', kind: 'git', repo: 'git@github.com:x/alpha.git', commit: 'commit-b', dirty: false, path: '/l/alpha' },
+    { name: '@local/beta', kind: 'git', repo: 'git@github.com:x/beta.git', commit: 'commit-a', dirty: false, path: '/l/beta' },
+    { name: '@local/gamma', kind: 'git', repo: 'git@github.com:x/gamma.git', commit: 'commit-a', dirty: true, path: '/l/gamma' },
+    { name: '@local/other', kind: 'local', repo: null, commit: null, dirty: false, path: '/l/other' },
+  ]
+  const plan = planPullActions({ remotePlugins, localPlugins })
+  assert.equal(plan[0].action, 'unchanged')
+  assert.equal(plan[1].action, 'update')
+  assert.equal(plan[2].action, 'conflict')
+  assert.match(plan[2].reason, /uncommitted/)
+  assert.equal(plan[3].action, 'clone')
+})
+
+test('remote manifest and repo facts parse into a pull inventory', () => {
+  const links = remoteLinkPlugins({
+    dependencies: {
+      '@local/alpha': 'link:/Users/u/.dsh/remote-dsh/repos/alpha',
+      'web-plugin': '1.2.3',
+    },
+  })
+  assert.deepEqual(links, [{ name: '@local/alpha', path: '/Users/u/.dsh/remote-dsh/repos/alpha' }])
+  const facts = parseRepoFacts([
+    'REPO\t/Users/u/repo\tgit@github.com:x/alpha.git\tabc1234\t0',
+    'NONGIT\t/Users/u/plain',
+  ].join('\n'))
+  assert.equal(facts.get('/Users/u/repo').repo, 'git@github.com:x/alpha.git')
+  assert.equal(facts.get('/Users/u/repo').dirty, false)
+  assert.equal(facts.get('/Users/u/plain'), null)
 })

@@ -55,6 +55,8 @@ Each expanded host card carries a **Sync plugins to `<host>`** block below its a
 
 The sync is incremental. A preflight reads the profile manifest, each repository's head, and the host's patch; plugins already installed at the exported commit and a patch whose merged content is byte-identical are reported as unchanged, with no clone, no `dsh plugin add`, and no settings upload. A second sync of an unchanged bundle therefore finishes after that single preflight.
 
+**Pull from this host** reverses the direction. It reads the host profile, resolves each linked plugin's repository and current commit, and matches them to local checkouts by repository URL: an identical commit is reported unchanged, a fast-forwardable checkout is merged to the host commit, a checkout with uncommitted changes is reported as a conflict and left untouched, and a plugin that exists only on the host is cloned into the pull folder (`Documents_shared/Projects/Fun_projects/Deepseek_harness/Pulled` here, or `DSH_PULL_DIR`). Registry plugins are compared by version and only reported. With the settings box checked the host's patch is merged into the local one, preserving local entries for plugins whose options are unchecked, with a `.bak-pull` backup.
+
 If a clone fails for authentication, the result names it: **GitHub key is not present on `<host>`** (or not authorised for that repo), and the fix is a deploy key for the private repository, or an SSH key registered to the account on that machine.
 
 ## Agent tool

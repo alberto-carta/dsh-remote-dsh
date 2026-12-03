@@ -34,6 +34,8 @@ Expand a host card and the **Sync plugins to `<host>`** block sits right below i
 - A plugin that has entries in the settings patch shows an **options** checkbox; uncheck it to keep the other machine's own entries for that plugin (for example a different theme) instead of overwriting them.
 - **Export bundle** writes the bundle to the folder shown under the button; **Sync to this host** exports and installs in one step for that machine.
 
+**Pull from this host** is the other direction: it reads that machine's profile, matches its linked plugins to local checkouts by repository URL, fast-forwards the ones that are behind (a dirty local checkout is reported and left alone), clones any plugin that is not here into the pull folder, reports registry version differences, and — when the settings box is checked — merges that machine's patch into this one, keeping the local entries for any plugin whose options you unchecked.
+
 The install step:
 
 1. each git plugin is cloned into `~/.dsh/remote-dsh/repos/<name>` (or `git fetch` + hard reset to the recorded commit when it already exists there),

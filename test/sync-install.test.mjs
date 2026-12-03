@@ -182,7 +182,7 @@ test('syncInstall skips plugins that are already installed at the exported commi
       if (joined.includes('cat ') && joined.includes('cordis.patch.yml')) {
         return { code: 0, stdout: await readFile(join(dir, 'settings', 'cordis.patch.yml'), 'utf8') }
       }
-      if (joined.includes('for t in')) return { code: 0, stdout: `${commit} ${target}\n` }
+      if (joined.includes('for t in')) return { code: 0, stdout: `${commit}\t0\t${target}\n` }
       if (joined.includes('shasum -a 256')) return { code: 0, stdout: `${localHash}\n` }
       if (joined.includes('profiles/web')) return { code: 0, stdout: '/home/u/.dsh/profiles/web' }
       return { code: 0, stdout: '' }

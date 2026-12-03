@@ -817,14 +817,19 @@ export function createEngine(options = {}) {
       }
     }
     if (targets.length > 0) {
-      const script = `for t in ${targets.map((target) => shellQuote(target)).join(' ')}; do if [ -d "$t/.git" ]; then printf '%s %s\\n' "$(git -C "$t" rev-parse HEAD 2>/dev/null)" "$t"; else printf 'MISSING %s\\n' "$t"; fi; done`
+      const script = `for t in ${targets.map((target) => shellQuote(target)).join(' ')}; do if [ -d "$t/.git" ]; then printf '%s\\t%s\\t%s\\n' "$(git -C "$t" rev-parse HEAD 2>/dev/null)" "$(git -C "$t" status --porcelain 2>/dev/null | wc -l | tr -d ' ')" "$t"; else printf 'MISSING\\t%s\\n' "$t"; fi; done`
       const headsResult = await runSsh(host, remoteCommand(prefix, script), { timeoutMs: 60_000 })
       for (const rawLine of String(headsResult.stdout ?? '').split('\n')) {
         const line = rawLine.trim()
-        const present = /^([0-9a-f]{7,40}) (.+)$/u.exec(line)
-        if (present) state.heads.set(present[2], present[1])
-        const missing = /^MISSING (.+)$/u.exec(line)
-        if (missing) state.heads.set(missing[1], 'MISSING')
+        if (line === '') continue
+        const parts = line.split('\t')
+        if (parts[0] === 'MISSING' && parts.length >= 2) {
+          state.heads.set(parts[1], 'MISSING')
+          continue
+        }
+        if (/^[0-9a-f]{7,40}$/u.test(parts[0] ?? '') && parts.length >= 3) {
+          state.heads.set(parts[2], { head: parts[0], dirty: parts[1] !== '0' })
+        }
       }
     }
     const patchResult = await runSsh(host, remoteCommand(prefix, `cat ${shellQuote(join(profileDir, 'cordis.patch.yml'))} 2>/dev/null`), { timeoutMs: 30_000 })
@@ -934,7 +939,19 @@ export function createEngine(options = {}) {
       const linkValue = `link:${target}`
       const alreadyInstalled = remoteDeps !== null && remoteDeps[plugin.name] === linkValue
       const bundleListed = remoteBundles.includes(plugin.name)
-      const remoteHead = preflight?.heads?.get(target)
+      const remoteState = preflight?.heads?.get(target)
+      const remoteHead = remoteState !== null && typeof remoteState === 'object' ? remoteState.head : remoteState
+      const remoteDirty = remoteState !== null && typeof remoteState === 'object' && remoteState.dirty === true
+      if (remoteDirty && !sameCommit(remoteHead, plugin.commit)) {
+        installed.push({
+          name: plugin.name,
+          kind: 'git',
+          ok: false,
+          status: 'conflict',
+          error: `the checkout on ${host} has uncommitted changes at ${target}`,
+        })
+        continue
+      }
       if (sameCommit(remoteHead, plugin.commit) && alreadyInstalled && bundleListed) {
         installed.push({
           name: plugin.name,
@@ -1183,6 +1200,27 @@ export function createEngine(options = {}) {
       }
       const destination = join(pullRoot, slug(entry.name))
       if (existsSync(destination)) {
+        const headResult = await runCommand('git', ['-C', destination, 'rev-parse', 'HEAD'], { timeoutMs: 30_000 })
+        const dirtyResult = await runCommand('git', ['-C', destination, 'status', '--porcelain'], { timeoutMs: 30_000 })
+        const clonedHead = headResult.code === 0 ? headResult.stdout.trim() : ''
+        const clonedDirty = dirtyResult.code === 0 && dirtyResult.stdout.trim() !== ''
+        if (clonedHead === entry.remote.head) {
+          results.push({ name: entry.name, ok: true, status: 'unchanged', path: destination })
+          continue
+        }
+        if (clonedDirty) {
+          results.push({ name: entry.name, ok: false, status: 'conflict', error: `the clone at ${destination} has uncommitted changes` })
+          continue
+        }
+        if (clonedHead !== '' && entry.remote.path !== '' && !/\s/u.test(entry.remote.path)) {
+          await runCommand('git', ['-C', destination, 'fetch', '--quiet', `${host}:${entry.remote.path}`, 'HEAD'], { timeoutMs: 300_000 })
+          const merged = await runCommand('git', ['-C', destination, 'merge', '--ff-only', entry.remote.head], { timeoutMs: 180_000 })
+          if (merged.code === 0) {
+            changed = true
+            results.push({ name: entry.name, ok: true, status: 'updated', from: clonedHead, to: entry.remote.head, path: destination })
+            continue
+          }
+        }
         results.push({ name: entry.name, ok: false, status: 'conflict', error: `target already exists at ${destination}` })
         continue
       }

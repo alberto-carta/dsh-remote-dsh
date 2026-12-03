@@ -106,15 +106,9 @@ window.__ModuleLoader__.load({
       stoppingAll: 'Stopping…',
       noticeKilled: 'Stopped {count} DSH process(es) on that machine.',
       noticeKilledPids: 'Stopped {count} DSH process(es) on that machine (pids {pids}).',
-      sessionEphemeral: 'remote ephemeral session',
-      sessionPersistent: 'persistent session ({transport})',
+      sessionEphemeral: 'ephemeral session',
       sessionDetach: 'detach',
-      sessionDetails: 'details',
-      sessionDetachedLabel: 'detached',
-      sessionCommandHint: 'This process is owned by your SSH session. Stop it first (Ctrl-C, which ends any running turn), then run this to keep it alive:',
-      sessionPersistentHint: 'This process survives your terminal. pid {pid}, port {port}, started {started}.',
-      sessionCopy: 'copy command',
-      sessionCopied: 'copied',
+      sessionDetachConfirm: 'Detach? The server restarts in place and any running turn ends.',
       sessionsTitle: 'Sessions on {host}',
       sessionsRefresh: 'refresh',
       sessionsEmpty: 'No running sessions on that machine.',
@@ -126,11 +120,10 @@ window.__ModuleLoader__.load({
       sessionsPersistentTag: 'detached',
       sessionAttachOpened: 'Attached. Open {url}',
       sessionKillError: 'Could not kill that session: {error}',
-      sessionDetachedMessage: 'session is detached, you can close the harness and it will still work',
-      sessionReattach: 'reattach',
-      sessionDetachConfirm: 'Detach this session? The server restarts in place, this tab reconnects, and any running turn ends.',
-      sessionDetachNow: 'detach now',
-      sessionDetaching: 'detaching… the page will reconnect',
+      sessionDetachedMessage: 'detached — keeps running after you close dsh',
+      sessionReattach: 'reconnect',
+      sessionDetachNow: 'detach',
+      sessionDetaching: 'detaching… reconnecting',
       sessionDetachError: 'Could not detach: {error}',
       lead: 'The list below comes from your ~/.ssh/config, and you can add any other SSH destination here.',
       hostsTitle: 'Remote computers',
@@ -289,15 +282,9 @@ window.__ModuleLoader__.load({
       stoppingAll: '终止中…',
       noticeKilled: '已在那台机器上终止 {count} 个 DSH 进程。',
       noticeKilledPids: '已在那台机器上终止 {count} 个 DSH 进程（pid：{pids}）。',
-      sessionEphemeral: '远程临时会话',
-      sessionPersistent: '持久会话（{transport}）',
+      sessionEphemeral: '临时会话',
       sessionDetach: '分离',
-      sessionDetails: '详情',
-      sessionDetachedLabel: '已分离',
-      sessionCommandHint: '此进程归你的 SSH 会话所有。请先停止它（Ctrl-C，会终止正在运行的回合），然后运行以下命令使其常驻：',
-      sessionPersistentHint: '此进程不依赖终端。pid {pid}，端口 {port}，启动于 {started}。',
-      sessionCopy: '复制命令',
-      sessionCopied: '已复制',
+      sessionDetachConfirm: '分离？服务器会原地重启，正在运行的回合会结束。',
       sessionsTitle: '{host} 上的会话',
       sessionsRefresh: '刷新',
       sessionsEmpty: '那台机器上没有运行中的会话。',
@@ -309,11 +296,10 @@ window.__ModuleLoader__.load({
       sessionsPersistentTag: '已分离',
       sessionAttachOpened: '已附加。打开 {url}',
       sessionKillError: '无法终止该会话：{error}',
-      sessionDetachedMessage: '会话已分离，你可以关闭 harness，它仍会继续运行',
-      sessionReattach: '重新附加',
-      sessionDetachConfirm: '分离此会话？服务器会原地重启，此标签页会重新连接，正在运行的回合会结束。',
-      sessionDetachNow: '立即分离',
-      sessionDetaching: '正在分离…页面将重新连接',
+      sessionDetachedMessage: '已分离——关闭 dsh 后仍会继续运行',
+      sessionReattach: '重新连接',
+      sessionDetachNow: '分离',
+      sessionDetaching: '正在分离…重新连接中',
       sessionDetachError: '无法分离：{error}',
       lead: '下面的列表来自你的 ~/.ssh/config，也可以在这里添加其他 SSH 目标。',
       hostsTitle: '远程计算机',
@@ -923,7 +909,6 @@ window.__ModuleLoader__.load({
       const [errors, setErrors] = React.useState({})
       const [notices, setNotices] = React.useState({})
       const [confirmingLocal, setConfirmingLocal] = React.useState({})
-      const [confirmKill, setConfirmKill] = React.useState({})
       const [sessionLists, setSessionLists] = React.useState({})
       const [sessionBusy, setSessionBusy] = React.useState({})
       const [attachNotice, setAttachNotice] = React.useState(null)
@@ -1231,6 +1216,7 @@ window.__ModuleLoader__.load({
         }
         setSessionBusy((previous) => ({ ...previous, [host]: false }))
         void loadSessions(host, { silent: true })
+        void checkHost(host)
       }
 
       const killSessionAt = async (host, pid) => {
@@ -1309,41 +1295,6 @@ window.__ModuleLoader__.load({
             return cleaned
           })
         }
-      }
-
-      const killAllHost = (host) => {
-        setConfirmKill((previous) => ({ ...previous, [host]: false }))
-        void runHostAction(host, 'killAll', async () => {
-          const data = await post('killAll', { host })
-          const count = Number.isFinite(Number(data.killed)) ? Number(data.killed) : 0
-          const pids = Array.isArray(data.pids) ? data.pids.map((pid) => String(pid)) : []
-          setHostNotice(host, pids.length === 0
-            ? t('noticeKilled', { count: String(count) })
-            : t('noticeKilledPids', { count: String(count), pids: pids.join(', ') }))
-          setSessions((previous) => {
-            if (previous[host] === undefined) return previous
-            const next = { ...previous }
-            delete next[host]
-            return next
-          })
-          // The sessions block is the thing that just lost every entry.
-          setSessionLists((previous) => {
-            if (previous[host] === undefined) return previous
-            const next = { ...previous }
-            delete next[host]
-            return next
-          })
-          setSessionSelection((previous) => {
-            if (previous[host] === undefined) return previous
-            const next = { ...previous }
-            delete next[host]
-            return next
-          })
-          setAttachNotice((previous) => (previous !== null && previous.host === host ? null : previous))
-          void loadSessions(host)
-          void refresh()
-          void checkHost(host)
-        })
       }
 
       const updateRemoteHost = (host) => runHostAction(host, 'updateRemote', async () => {
@@ -1426,6 +1377,7 @@ window.__ModuleLoader__.load({
           }
           setHostNotice(host, t('restarted', { host }))
           void refresh()
+          void checkHost(host)
         } catch (error) {
           setHostError(host, errorMessage(error) || t('unknownError'))
         } finally {
@@ -1488,6 +1440,7 @@ window.__ModuleLoader__.load({
             restartRequired: data.restartRequired === true,
           })
           void refresh()
+          void checkHost(host)
           if (data.restartRequired === true) {
             void requestRestart(host, { auto: true })
           }
@@ -1698,17 +1651,7 @@ window.__ModuleLoader__.load({
               style: styles.quiet,
               disabled: busy || restartBusy[row.host] === true,
               onClick: () => { void requestRestart(row.host) },
-            }, restartBusy[row.host] === true ? t('restarting') : t('restartRemote')),
-            (hosts.capabilities ?? []).includes('killAll')
-              ? h('button', {
-                type: 'button',
-                style: styles.quietDanger,
-                disabled: busy,
-                onClick: () => {
-                  setConfirmKill((previous) => ({ ...previous, [row.host]: true }))
-                },
-              }, t('killAll'))
-              : null),
+            }, restartBusy[row.host] === true ? t('restarting') : t('restartRemote'))),
           list === undefined || list.loading === true
             ? h('p', { style: styles.meta }, t('sessionsLoading'))
             : list.error !== ''
@@ -1950,7 +1893,6 @@ window.__ModuleLoader__.load({
         const installHints = report !== null ? report.installHints : row.installHints
         const installPath = firstText(report !== null ? report.installPath : '', row.installPath)
         const installed = remoteInstalled !== false
-        const confirmingKill = confirmKill[row.host] === true
         const localText = localVersion !== '' ? localVersion : (localReason !== '' ? localReason : t('unknown'))
         const remoteText = remoteVersion !== '' ? remoteVersion : (remoteInstalled === false ? t('notInstalled') : t('unknown'))
         const sshText = sshKnown === true ? t('sshReachable') : (sshKnown === false ? t('sshFailed') : t('unknown'))
@@ -2108,27 +2050,6 @@ window.__ModuleLoader__.load({
                     updateLocalFor(row.host)
                   },
                 }, busyAction === 'updateLocal' ? t('updatingLocal') : t('confirmNow'))))
-            : null,
-          confirmingKill
-            ? h('div', { style: styles.confirm },
-              h('p', { style: styles.confirmText }, t('killAllBody', { host: row.host })),
-              h('div', { style: styles.actions },
-                h('button', {
-                  type: 'button',
-                  style: styles.button,
-                  disabled,
-                  onClick: () => {
-                    setConfirmKill((previous) => ({ ...previous, [row.host]: false }))
-                  },
-                }, t('cancel')),
-                h('button', {
-                  type: 'button',
-                  style: styles.danger,
-                  disabled,
-                  onClick: () => {
-                    killAllHost(row.host)
-                  },
-                }, busyAction === 'killAll' ? t('stoppingAll') : t('killAllConfirm'))))
             : null)
       }
 
@@ -2426,7 +2347,6 @@ window.__ModuleLoader__.load({
         const t = typeof props?.t === 'function' ? props.t : (key) => key
         const [session, setSession] = React.useState(null)
         const [open, setOpen] = React.useState(false)
-        const [copied, setCopied] = React.useState(false)
         const [detaching, setDetaching] = React.useState(false)
         const [error, setError] = React.useState('')
         React.useEffect(() => {
@@ -2455,13 +2375,6 @@ window.__ModuleLoader__.load({
         }, [detaching])
         if (session === null || session.launchedThroughSsh !== true) return null
         const persistent = session.persistent === true
-        const transport = session.systemd === true ? 'systemd' : session.tmux === true ? 'tmux' : t('sessionDetachedLabel')
-        const copyCommand = () => {
-          void navigator.clipboard?.writeText(String(session.detachCommand ?? '')).then(() => {
-            setCopied(true)
-            window.setTimeout(() => { setCopied(false) }, 1_500)
-          }).catch(() => {})
-        }
         const detachNow = async () => {
           setError('')
           setDetaching(true)
@@ -2476,42 +2389,28 @@ window.__ModuleLoader__.load({
               throw new Error(String(data?.error ?? `HTTP ${String(response.status)}`))
             }
             setOpen(false)
-            window.setTimeout(() => {
-              window.location.replace('/')
-            }, 6_000)
+            window.setTimeout(() => { window.location.replace('/') }, 6_000)
           } catch (caught) {
             setDetaching(false)
             setError(t('sessionDetachError', { error: String(caught?.message ?? caught) }))
           }
         }
-        const details = () => {
-          setOpen((value) => value !== true)
-        }
         return h('div', { style: styles.sessionWrap },
-          open ? h('div', { style: styles.sessionPanel },
-            h('p', { style: styles.sessionHint }, persistent
-              ? t('sessionPersistentHint', {
-                pid: String(session.pid),
-                port: String(session.port ?? ''),
-                started: new Date(Number(session.startedAt) || Date.now()).toLocaleString(),
-              })
-              : t('sessionDetachConfirm')),
-            !persistent ? h('p', { style: styles.sessionCommand }, String(session.detachCommand ?? '')) : null,
-            !persistent ? h('div', { style: styles.actions },
-              h('button', {
-                type: 'button', style: styles.sessionAction,
-                onClick: () => { setOpen(false) },
-              }, t('cancel')),
-              h('button', {
-                type: 'button', style: styles.sessionAction,
-                disabled: detaching,
-                onClick: () => { void detachNow() },
-              }, detaching ? t('sessionDetaching') : t('sessionDetachNow')),
-              h('button', {
-                type: 'button', style: styles.sessionAction,
-                onClick: () => { copyCommand() },
-              }, copied ? t('sessionCopied') : t('sessionCopy'))) : null,
-            error !== '' ? h('p', { style: styles.sessionError, role: 'alert' }, error) : null) : null,
+          open
+            ? h('div', { style: styles.sessionPanel },
+              h('p', { style: styles.sessionHint }, t('sessionDetachConfirm')),
+              h('div', { style: styles.actions },
+                h('button', {
+                  type: 'button', style: styles.sessionAction,
+                  onClick: () => { setOpen(false) },
+                }, t('cancel')),
+                h('button', {
+                  type: 'button', style: styles.sessionAction,
+                  disabled: detaching,
+                  onClick: () => { void detachNow() },
+                }, detaching ? t('sessionDetaching') : t('sessionDetachNow'))),
+              error !== '' ? h('p', { style: styles.sessionError, role: 'alert' }, error) : null)
+            : null,
           h('div', { style: styles.sessionBar },
             h('span', {
               style: { ...styles.sessionDot, background: persistent ? 'var(--dsw-alias-state-success-primary)' : 'var(--dsw-alias-state-warn-primary)' },
@@ -2519,17 +2418,18 @@ window.__ModuleLoader__.load({
             }),
             h('span', { style: styles.sessionText }, persistent
               ? t('sessionDetachedMessage')
-              : t('sessionEphemeral')),
-            persistent
-              ? h('button', {
-                type: 'button', style: styles.sessionAction,
-                onClick: () => { window.location.replace('/') },
-              }, t('sessionReattach'))
-              : null,
+              : detaching ? t('sessionDetaching') : t('sessionEphemeral')),
             h('button', {
               type: 'button', style: styles.sessionAction,
-              onClick: () => { details() },
-            }, persistent ? t('sessionDetails') : t('sessionDetach'))))
+              disabled: detaching,
+              onClick: () => {
+                if (persistent) {
+                  window.location.replace('/')
+                  return
+                }
+                setOpen((value) => value !== true)
+              },
+            }, persistent ? t('sessionReattach') : t('sessionDetach'))))
       }
     }
 

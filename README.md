@@ -25,16 +25,23 @@ Open that address in a tab: it exchanges the remote launch token for the remote 
 
 ## Sync bundle
 
-The page ends with a **Sync bundle** section. Every plugin has a checkbox, split into **Homebrewed** (locally developed, `link:`-installed) and **Registry** (npm) groups, plus a checkbox for the settings patch; **All**/**None** toggles each group. **Export bundle** copies the checked items into a folder — by default `<projects>/Deepseek_harness/Plugins` — together with:
+The page ends with a **Sync bundle** section. Plugins travel as versioned references, not copied sources: every homebrewed plugin must be a git repository with an `origin`, and the bundle records `repo @ commit` for each one. Registry plugins are recorded as `name@version`. Settings travel separately, as the profile patch.
 
-- `manifest.json`: the exact bundle order, the selected homebrewed plugins, the selected registry plugins with versions, and the exported files;
-- `README.md`: a human-readable summary;
-- `homebrewed/<name>/`: the plugin sources, without `node_modules` or VCS metadata (dependencies are reinstalled at the destination);
-- `settings/cordis.patch.yml`: the profile patch layer.
+- **Homebrewed** rows show the repo and short commit, and are flagged when the working tree has uncommitted changes. A plugin that is not under version control is listed but cannot be selected — push it to GitHub first.
+- **Registry** rows are recorded only; nothing is copied.
+- **Include the profile settings patch** adds `settings/cordis.patch.yml` to the bundle.
+- Each group has **All**/**None**; only checked items go into the bundle.
 
-Registry plugins are only *recorded*, by `name@version`, as you asked. Credentials, `.env` files, session logs, and storage are never exported. The sidebar entry beside Settings is an **SSH** wordmark, so the entry is recognisable at a glance.
+**Export bundle** writes `manifest.json`, a human-readable `README.md`, and optionally `settings/cordis.patch.yml`. No plugin sources are copied, and credentials, `.env` files, session logs, and storage never leave the machine.
 
-Pushing a bundle to an SSH host and installing it there is the next step; the export is the transferable artifact for it.
+**Install on host** applies the bundle to a computer chosen from the list:
+
+1. each git plugin is cloned into `~/.dsh/remote-dsh/repos/<name>` (or `git fetch` + hard reset to the recorded commit when it already exists there),
+2. it is installed into that host's Web profile with `dsh plugin --profile web add <path>` and appended to that profile's bundle list,
+3. selected registry plugins are installed by `name@version`,
+4. the settings patch is copied only when it was exported and selected, keeping the remote's previous file as `.bak`.
+
+The commit is pinned, so installing the same bundle twice is idempotent. A failure caused by missing credentials is reported explicitly: **"GitHub key is not present on <host> or is not authorised for <repo>"**, which means that machine needs a deploy key (or an SSH key registered to GitHub) before the clone can succeed. New plugins load when that machine's `dsh` restarts, so the result says so.
 
 ## Agent tool
 

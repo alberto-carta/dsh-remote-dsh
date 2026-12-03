@@ -44,14 +44,15 @@ The address exchanges the remote launch token for the remote GUI's signed cookie
 
 ## Sync bundle
 
-The bottom of the page exports this profile for another machine, with one checkbox per plugin split into two groups plus a checkbox for the settings patch. It distinguishes two kinds of plugin:
+The bottom of the page exports this profile for another machine as a manifest of versioned references, not copied sources:
 
-- **Homebrewed**: installed with `link:`/`file:` from a source folder (the ones written in this project). Their sources are copied under `homebrewed/<name>/`, excluding `node_modules` and VCS metadata, so the destination reinstalls dependencies.
-- **Registry**: installed from npm (for example the theme or sidebar packages). Only `name@version` is recorded in `manifest.json`; nothing is copied.
+- **Homebrewed** — every plugin installed with `link:`/`file:` is inspected with git: repository URL, current commit, branch, and whether the working tree is dirty. Only git-backed plugins can be selected. The bundle records `repo @ commit`; uncommitted changes are flagged, and a plugin with no `origin` is listed as not under version control.
+- **Registry** — plugins from npm are recorded as `name@version` only.
+- **Settings** — the profile patch can be included with its own checkbox.
 
-`settings/cordis.patch.yml` carries plugin configuration and UI preferences. Credentials (`~/.dsh/.credentials.yaml`), `.env` files, session logs, and storage are deliberately excluded.
+`Export bundle` writes `manifest.json`, `README.md`, and optionally `settings/cordis.patch.yml`. `Install on host` then clones or fast-resets each recorded commit into `~/.dsh/remote-dsh/repos/<name>` on that machine, runs `dsh plugin --profile web add` for it, appends the bundle name to that profile's list, installs selected registry plugins, and applies the settings patch with a `.bak` of the previous file. Plugins load on that machine's next `dsh` start.
 
-Only checked items are copied or recorded; exporting nothing at all is refused. The export folder defaults to `<home>/Documents_shared/Projects/Fun_projects/Deepseek_harness/Plugins` when that project tree exists, otherwise to `$DSH_HOME/remote-dsh/sync`; the field is editable and `DSH_SYNC_DIR` overrides both. Pushing and installing the bundle on an SSH host is not implemented yet: the export is the artifact for that step.
+If a clone fails for authentication, the result names it: **GitHub key is not present on `<host>`** (or not authorised for that repo), and the fix is a deploy key for the private repository, or an SSH key registered to the account on that machine.
 
 ## Agent tool
 

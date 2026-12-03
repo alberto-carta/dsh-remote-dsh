@@ -294,6 +294,31 @@ export function createEngine(options = {}) {
     await writeFile(path, `${JSON.stringify({ hosts: state.hosts, favorites: state.favorites }, null, 2)}\n`, 'utf8')
   }
 
+  /**
+   * Read the git facts of one plugin source directory.
+   * @param {string} path - plugin directory.
+   * @returns {Promise<{ repo: string | null, commit: string | null, branch: string | null, dirty: boolean }>}
+   */
+  async function gitFacts(path) {
+    const run = async (args) => {
+      const result = await runCommand('git', args, { timeoutMs: 10_000 })
+      return result.code === 0 ? result.stdout.trim() : ''
+    }
+    if (!existsSync(join(path, '.git'))) {
+      return { repo: null, commit: null, branch: null, dirty: false }
+    }
+    const repo = await run(['-C', path, 'remote', 'get-url', 'origin'])
+    const commit = await run(['-C', path, 'rev-parse', 'HEAD'])
+    const branch = await run(['-C', path, 'rev-parse', '--abbrev-ref', 'HEAD'])
+    const status = await run(['-C', path, 'status', '--porcelain'])
+    return {
+      repo: repo === '' ? null : repo,
+      commit: commit === '' ? null : commit,
+      branch: branch === '' ? null : branch,
+      dirty: status !== '',
+    }
+  }
+
   /** The profile directory this process runs from. */
   function profileDirectory() {
     const explicit = environment.DSH_PROFILE_DIR
@@ -336,7 +361,18 @@ export function createEngine(options = {}) {
       if (typeof spec !== 'string') continue
       if (spec.startsWith('link:') || spec.startsWith('file:')) {
         const path = spec.slice(spec.indexOf(':') + 1)
-        homebrewed.push({ name, path, exists: existsSync(path) })
+        const exists = existsSync(path)
+        const git = exists ? await gitFacts(path) : { repo: null, commit: null, branch: null, dirty: false }
+        homebrewed.push({
+          name,
+          path,
+          exists,
+          kind: git.repo === null ? 'local' : 'git',
+          repo: git.repo,
+          commit: git.commit,
+          branch: git.branch,
+          dirty: git.dirty,
+        })
         continue
       }
       let version = spec
@@ -388,28 +424,8 @@ export function createEngine(options = {}) {
     const target = resolve(requested === '' ? inventory.defaultDir : requested)
     if (target === dirname(target)) throw new Error('Choose a folder, not the filesystem root.')
     if (target === resolve(home)) throw new Error('Choose a subfolder, not the home directory itself.')
-    const pluginRoot = join(target, 'homebrewed')
     const settingsRoot = join(target, 'settings')
-    await mkdir(pluginRoot, { recursive: true })
     await mkdir(settingsRoot, { recursive: true })
-    const copied = []
-    const missing = []
-    for (const plugin of homebrewed) {
-      if (!plugin.exists) {
-        missing.push(plugin)
-        continue
-      }
-      const folder = plugin.name.replace(/^@/, '').replace(/[\\/]/g, '__')
-      const destination = join(pluginRoot, folder)
-      // Dependencies are reinstalled on the target machine, so node_modules and
-      // VCS metadata stay out of the bundle.
-      await cp(plugin.path, destination, {
-        recursive: true,
-        force: true,
-        filter: (source) => !/(^|[\\/])(?:\.git|\.DS_Store|node_modules)([\\/]|$)/.test(source),
-      })
-      copied.push({ name: plugin.name, from: plugin.path, to: destination })
-    }
     const copiedSettings = []
     if (includeSettings && inventory.settings.patchBytes > 0) {
       const destination = join(settingsRoot, 'cordis.patch.yml')
@@ -430,12 +446,10 @@ export function createEngine(options = {}) {
         registry: web.map((plugin) => plugin.name),
         settings: includeSettings,
       },
-      copied,
-      missing,
     }
     await writeFile(join(target, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`, 'utf8')
     await writeFile(join(target, 'README.md'), syncReadme(manifest), 'utf8')
-    return { dir: target, copied, missing, settings: copiedSettings, web }
+    return { dir: target, plugins: homebrewed, registry: web, settings: copiedSettings }
   }
 
   /**
@@ -443,22 +457,31 @@ export function createEngine(options = {}) {
    * @param {{ dshVersion: string | null, profile: string, homebrewed: Array<{name: string}>, web: Array<{name: string, version: string}>, missing: Array<{name: string, path: string}> }} manifest
    */
   function syncReadme(manifest) {
+    const pluginLines = manifest.homebrewed.map((plugin) => {
+      if (plugin.kind !== 'git') {
+        return `- \`${plugin.name}\` — not under version control (push it to GitHub before syncing)`
+      }
+      const dirty = plugin.dirty === true ? ' — has uncommitted changes' : ''
+      return `- \`${plugin.name}\` — ${plugin.repo} @ ${plugin.commit} (${plugin.branch})${dirty}`
+    })
     const lines = [
       '# DSH sync bundle',
       '',
       `Exported ${new Date().toISOString()} from DSH ${manifest.dshVersion ?? 'unknown'} (${manifest.profile}).`,
       '',
-      '## Homebrewed plugins (copied here)',
+      'This bundle references plugins by repository and commit; it does not copy their sources.',
       '',
-      ...manifest.homebrewed.map((plugin) => `- \`${plugin.name}\`${manifest.missing.some((entry) => entry.name === plugin.name) ? ' — MISSING at export time' : ''}`),
+      '## Homebrewed plugins (cloned on the target)',
+      '',
+      ...(pluginLines.length === 0 ? ['- none selected'] : pluginLines),
       '',
       '## Registry plugins (recorded only)',
       '',
-      ...manifest.web.map((plugin) => `- \`${plugin.name}@${plugin.version}\``),
+      ...(manifest.web.length === 0 ? ['- none selected'] : manifest.web.map((plugin) => `- \`${plugin.name}@${plugin.version}\``)),
       '',
       '## Settings',
       '',
-      '`settings/cordis.patch.yml` is the profile patch layer. It holds plugin configuration and UI preferences; it does not hold credentials.',
+      ...(manifest.settings.length === 0 ? ['Not included in this export.'] : ['`settings/cordis.patch.yml` is the profile patch layer. It holds plugin configuration and UI preferences; it does not hold credentials.']),
       '',
       '## Not exported',
       '',
@@ -466,6 +489,291 @@ export function createEngine(options = {}) {
       '',
     ]
     return `${lines.join('\n')}\n`
+  }
+
+  /**
+   * Run one ssh command with a byte payload on stdin.
+   * @param {string} host - SSH destination.
+   * @param {string} command - remote command string.
+   * @param {string | Buffer} input - bytes written to stdin.
+   * @param {number} [timeoutMs] - budget.
+   */
+  function runSshInput(host, command, input, timeoutMs = 120_000) {
+    return new Promise((resolve) => {
+      let child
+      try {
+        child = spawnProcess('ssh', [...SSH_BASE, host, command], { stdio: ['pipe', 'pipe', 'pipe'] })
+      } catch (error) {
+        resolve({ code: -1, stdout: '', stderr: String(error?.message ?? error) })
+        return
+      }
+      let stdout = ''
+      let stderr = ''
+      let settled = false
+      const timer = setTimeout(() => {
+        try {
+          child.kill('SIGTERM')
+        } catch {
+          // Already gone.
+        }
+        finish({ code: -1, stdout, stderr: `${tail(stderr)} (timed out)` })
+      }, timeoutMs)
+      const finish = (result) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        resolve(result)
+      }
+      child.stdout?.on('data', (chunk) => {
+        stdout = tail(stdout + String(chunk), 64_000)
+      })
+      child.stderr?.on('data', (chunk) => {
+        stderr = tail(stderr + String(chunk), 64_000)
+      })
+      child.on('error', (error) => {
+        finish({ code: -1, stdout, stderr: `${tail(stderr)}${error.message}` })
+      })
+      child.on('close', (code) => {
+        finish({ code, stdout, stderr })
+      })
+      child.stdin?.end(input)
+    })
+  }
+
+  /** Whether a git failure looks like missing credentials rather than a real error. */
+  function looksLikeAuthFailure(text) {
+    return /Permission denied \(publickey\)|Could not read from remote repository|Authentication failed|Host key verification failed|Repository not found|terminal prompts disabled/i.test(text)
+  }
+
+  /**
+   * The web profile directory on a host.
+   * @param {string} host - SSH destination.
+   * @param {string} prefix - the working PATH prefix.
+   */
+  async function remoteProfileDirectory(host, prefix) {
+    const result = await runSsh(
+      host,
+      remoteCommand(prefix, 'printf "%s" "${DSH_HOME:-$HOME/.dsh}/profiles/web"'),
+      { timeoutMs: 20_000 },
+    )
+    const value = result.stdout.trim()
+    if (result.code !== 0 || !value.startsWith('/')) {
+      throw new Error(`Could not locate the Web profile on ${host}: ${tail(result.stderr || result.stdout, 400)}`)
+    }
+    return value
+  }
+
+  /**
+   * Append plugin names to a host profile's bundle list, preserving order.
+   * @param {string} host - SSH destination.
+   * @param {string} prefix - the working PATH prefix.
+   * @param {string} profileDir - absolute remote profile directory.
+   * @param {string[]} names - bundle names to add.
+   */
+  async function addRemoteBundles(host, prefix, profileDir, names) {
+    if (names.length === 0) return
+    const program = [
+      'use strict;',
+      'use warnings;',
+      'use JSON::PP;',
+      'my $file = shift @ARGV;',
+      'open my $in, "<", $file or die "open: $!";',
+      'local $/; my $raw = <$in>; close $in;',
+      'my $data = JSON::PP->new->decode($raw);',
+      '$data->{dsh}{profile}{bundles} ||= [];',
+      'my %have = map { $_ => 1 } @{ $data->{dsh}{profile}{bundles} };',
+      'for my $name (@ARGV) { push @{ $data->{dsh}{profile}{bundles} }, $name unless $have{$name}; }',
+      'open my $out, ">", "$file.tmp" or die "write: $!";',
+      'print $out JSON::PP->new->pretty->canonical->encode($data);',
+      'close $out;',
+      'rename "$file.tmp", $file or die "rename: $!";',
+    ].join(' ')
+    const command = `perl -e ${shellQuote(program)} ${shellQuote(join(profileDir, 'package.json'))} ${names.map((name) => shellQuote(name)).join(' ')}`
+    const result = await runSsh(host, remoteCommand(prefix, command), { timeoutMs: 30_000 })
+    if (result.code !== 0) {
+      throw new Error(`Could not update the bundle list on ${host}: ${tail(result.stderr || result.stdout, 500)}`)
+    }
+  }
+
+  /**
+   * Install an exported bundle on a host. Git plugins are cloned or fast-reset
+   * to the exported commit, then installed into that host's Web profile; the
+   * settings patch is applied only when it was exported and selected.
+   * @param {string} rawHost - SSH destination.
+   * @param {{ dir?: string, plugins?: string[], registry?: string[], settings?: boolean }} [options]
+   */
+  async function syncInstall(rawHost, options = {}) {
+    const host = requireHost(rawHost)
+    const dir = typeof options.dir === 'string' && options.dir.trim() !== ''
+      ? resolve(options.dir.trim())
+      : defaultSyncDirectory()
+    let manifest
+    try {
+      manifest = JSON.parse(await readFile(join(dir, 'manifest.json'), 'utf8'))
+    } catch {
+      throw new Error(`No exported bundle at ${dir}. Export the bundle before installing it.`)
+    }
+    const chosen = (entries, names) => (Array.isArray(names)
+      ? entries.filter((entry) => names.includes(entry.name))
+      : entries)
+    const gitPlugins = chosen(Array.isArray(manifest.homebrewed) ? manifest.homebrewed : [], options.plugins)
+    const registryPlugins = chosen(Array.isArray(manifest.web) ? manifest.web : [], options.registry)
+    const includeSettings = options.settings !== false && manifest.selected?.settings !== false
+    if (gitPlugins.length === 0 && registryPlugins.length === 0 && includeSettings === false) {
+      throw new Error('The exported bundle has nothing selected to install.')
+    }
+
+    const probed = await probeDsh(host)
+    if (probed.sshError !== undefined) throw new Error(`SSH to ${host} failed: ${probed.sshError}`)
+    if (probed.version === null) {
+      throw new Error(`DeepSeek Harness is not installed on ${host}. Install it on that machine before syncing.`)
+    }
+    const prefix = probed.prefix ?? 'bash -lc'
+    const gitCheck = await runSsh(host, remoteCommand(prefix, 'git --version'), { timeoutMs: 20_000 })
+    if (gitCheck.code !== 0) {
+      throw new Error(`git is not available on ${host}. Install git there before syncing plugins.`)
+    }
+    const profileDir = await remoteProfileDirectory(host, prefix)
+
+    const installed = []
+    const bundleNames = []
+    for (const plugin of gitPlugins) {
+      if (plugin.kind !== 'git' || typeof plugin.repo !== 'string' || plugin.repo === '') {
+        installed.push({ name: plugin.name, kind: 'local', ok: false, error: 'Not under version control; push it to GitHub first.' })
+        continue
+      }
+      if (typeof plugin.commit !== 'string' || !/^[0-9a-f]{7,40}$/.test(plugin.commit)) {
+        installed.push({ name: plugin.name, kind: 'git', ok: false, error: 'The exported commit is not a valid git revision.' })
+        continue
+      }
+      const slug = String(plugin.name).replace(/^@/, '').replace(/[^A-Za-z0-9._-]+/g, '__')
+      const target = `$HOME/.dsh/remote-dsh/repos/${slug}`
+      const script = [
+        'mkdir -p "$HOME/.dsh/remote-dsh/repos"',
+        `if [ -d "${target}/.git" ]; then git -C "${target}" fetch --quiet origin && git -C "${target}" reset --hard --quiet ${plugin.commit}; else git clone --quiet ${shellQuote(plugin.repo)} "${target}" && git -C "${target}" reset --hard --quiet ${plugin.commit}; fi`,
+      ].join(' && ')
+      const cloned = await runSsh(host, remoteCommand(prefix, script), { timeoutMs: 300_000 })
+      if (cloned.code !== 0) {
+        const detail = tail((cloned.stderr || cloned.stdout).trim(), 500)
+        installed.push({
+          name: plugin.name,
+          kind: 'git',
+          ok: false,
+          ...(looksLikeAuthFailure(detail) ? { authFailed: true } : {}),
+          error: detail,
+        })
+        continue
+      }
+      const added = await runSsh(
+        host,
+        remoteCommand(prefix, `dsh plugin --profile web add ${shellQuote(target)}`),
+        { timeoutMs: 300_000 },
+      )
+      if (added.code !== 0) {
+        installed.push({
+          name: plugin.name,
+          kind: 'git',
+          ok: false,
+          ...(looksLikeAuthFailure(added.stderr) ? { authFailed: true } : {}),
+          error: tail((added.stderr || added.stdout).trim(), 500),
+        })
+        continue
+      }
+      installed.push({ name: plugin.name, kind: 'git', ok: true, repo: plugin.repo, commit: plugin.commit })
+      bundleNames.push(plugin.name)
+    }
+
+    for (const plugin of registryPlugins) {
+      const version = typeof plugin.version === 'string' && /^[A-Za-z0-9.+-]+$/.test(plugin.version) ? plugin.version : null
+      const spec = version === null ? String(plugin.name) : `${plugin.name}@${version}`
+      if (!/^@?[A-Za-z0-9._/-]+(@[A-Za-z0-9.+-]+)?$/.test(spec)) {
+        installed.push({ name: plugin.name, kind: 'registry', ok: false, error: 'The recorded version is not installable from a registry.' })
+        continue
+      }
+      const added = await runSsh(host, remoteCommand(prefix, `dsh plugin --profile web add ${shellQuote(spec)}`), {
+        timeoutMs: 600_000,
+      })
+      if (added.code !== 0) {
+        installed.push({
+          name: plugin.name,
+          kind: 'registry',
+          ok: false,
+          error: tail((added.stderr || added.stdout).trim(), 500),
+        })
+        continue
+      }
+      installed.push({ name: plugin.name, kind: 'registry', ok: true, version: version ?? 'latest' })
+      bundleNames.push(plugin.name)
+    }
+
+    const failures = installed.filter((entry) => entry.ok !== true && entry.kind !== 'local')
+    if (failures.some((entry) => entry.authFailed === true)) {
+      const repos = failures.filter((entry) => entry.authFailed === true).map((entry) => entry.name).join(', ')
+      installed.push({
+        name: 'github-auth',
+        kind: 'auth',
+        ok: false,
+        authFailed: true,
+        error: `GitHub key is not present on ${host} or is not authorised for ${repos}. Add a deploy key (or register that machine key with GitHub) and retry.`,
+      })
+    }
+
+    let settingsApplied = false
+    if (includeSettings) {
+      const source = join(dir, 'settings', 'cordis.patch.yml')
+      let content = null
+      try {
+        content = await readFile(source)
+      } catch {
+        content = null
+      }
+      if (content === null) {
+        installed.push({ name: 'settings', kind: 'settings', ok: false, error: 'The bundle has no settings/cordis.patch.yml.' })
+      } else {
+        const inbox = '$HOME/.dsh/remote-dsh/sync-inbox/cordis.patch.yml'
+        const uploaded = await runSshInput(
+          host,
+          remoteCommand(prefix, `mkdir -p "$HOME/.dsh/remote-dsh/sync-inbox" && cat > ${shellQuote(inbox)}`),
+          content,
+        )
+        if (uploaded.code !== 0) {
+          installed.push({ name: 'settings', kind: 'settings', ok: false, error: tail((uploaded.stderr || uploaded.stdout).trim(), 400) })
+        } else {
+          const patchPath = join(profileDir, 'cordis.patch.yml')
+          const applied = await runSsh(
+            host,
+            remoteCommand(prefix, [
+              `if [ -f ${shellQuote(patchPath)} ]; then cp ${shellQuote(patchPath)} ${shellQuote(`${patchPath}.bak`)}; fi`,
+              `cp ${shellQuote(inbox)} ${shellQuote(patchPath)}`,
+            ].join(' && ')),
+            { timeoutMs: 30_000 },
+          )
+          if (applied.code !== 0) {
+            installed.push({ name: 'settings', kind: 'settings', ok: false, error: tail((applied.stderr || applied.stdout).trim(), 400) })
+          } else {
+            settingsApplied = true
+            installed.push({ name: 'settings', kind: 'settings', ok: true })
+          }
+        }
+      }
+    }
+
+    let bundlesUpdated = []
+    const okNames = bundleNames.filter(Boolean)
+    if (okNames.length > 0) {
+      await addRemoteBundles(host, prefix, profileDir, okNames)
+      bundlesUpdated = okNames
+    }
+
+    return {
+      host,
+      dir,
+      profileDir,
+      installed,
+      settingsApplied,
+      bundlesUpdated,
+      restartRequired: installed.some((entry) => entry.ok === true),
+    }
   }
 
   /**
@@ -752,7 +1060,7 @@ export function createEngine(options = {}) {
       }),
       saved,
       favorites: state.favorites,
-      capabilities: ['installDetection', 'killAll', 'favorites', 'syncExport'],
+      capabilities: ['installDetection', 'killAll', 'favorites', 'syncGit', 'syncInstall'],
       sshConfig: { path: config.path, ...(config.error === undefined ? {} : { error: config.error }) },
     }
   }
@@ -1482,6 +1790,7 @@ export function createEngine(options = {}) {
     favorite,
     syncInventory,
     exportSyncBundle,
+    syncInstall,
     remember,
     forget,
     updateRemote,
@@ -1575,6 +1884,17 @@ export function apply(ctx) {
           case 'syncInventory':
             write(200, { ok: true, inventory: await engine.syncInventory() })
             return
+          case 'syncInstall':
+            write(200, {
+              ok: true,
+              ...(await engine.syncInstall(String(body.host ?? ''), {
+                dir: body.dir,
+                plugins: body.plugins,
+                registry: body.registry,
+                settings: body.settings,
+              })),
+            })
+            return
           case 'exportSync':
             write(200, {
               ok: true,
@@ -1612,14 +1932,14 @@ export function apply(ctx) {
 
   ctx.effect(() => ctx.tools.register({
     name: 'remote_dsh',
-    description: 'Work with the remote computers this machine can reach over SSH, from DeepSeek Harness. Actions: `list` returns the hosts from ~/.ssh/config plus hosts added on the Settings page, with their known DSH versions and session state; `check` probes one host and reports SSH reachability, that host\'s DSH version against this installation, how DSH is installed there (npm, pnpm, Homebrew, or the DeepSeek Harness app), and install hints when it is missing; `connect` runs that check and refuses with "DeepSeek Harness is not installed on <host>" when that machine has no DSH, otherwise starts its DSH Web GUI and returns a ready `http://127.0.0.1:<port>/?token=...` URL to open; `disconnect` stops the tunnel and the remote DSH this plugin started; `favorite` stars or unstars a host, and starred hosts sort first; `syncInventory` reports the profile homebrewed (linked) plugins with their source folders, its registry plugins with versions, and the settings patch, while `exportSync` copies the homebrewed plugins and the patch into a transferable folder with a manifest (registry plugins are only recorded, and credentials never leave the machine); `remember` and `forget` add or remove a host from the Settings list without touching ~/.ssh/config; `killAll` stops every \`dsh --profile web\` session on that machine, including ones this plugin did not start, and clears its launch pid files (the Desktop app host process keeps running); `updateRemote` updates another machine through the route that installed DSH there (npm, pnpm, or Homebrew cask) and refuses for app-bundle installs, whose own updater must run; `updateLocal` installs the latest DSH for this installation (restart dsh afterwards). The returned URL contains the remote launch token: show it to the user, do not send it anywhere else.',
+    description: 'Work with the remote computers this machine can reach over SSH, from DeepSeek Harness. Actions: `list` returns the hosts from ~/.ssh/config plus hosts added on the Settings page, with their known DSH versions and session state; `check` probes one host and reports SSH reachability, that host\'s DSH version against this installation, how DSH is installed there (npm, pnpm, Homebrew, or the DeepSeek Harness app), and install hints when it is missing; `connect` runs that check and refuses with "DeepSeek Harness is not installed on <host>" when that machine has no DSH, otherwise starts its DSH Web GUI and returns a ready `http://127.0.0.1:<port>/?token=...` URL to open; `disconnect` stops the tunnel and the remote DSH this plugin started; `favorite` stars or unstars a host, and starred hosts sort first; `syncInventory` reports the profile homebrewed (linked) plugins with their source folders, its registry plugins with versions, and the settings patch, while `exportSync` writes a manifest bundle that references homebrewed plugins by repository and commit and records registry plugins by version (no sources are copied, and credentials never leave the machine), while `syncInstall` applies that bundle to a host: it clones or fast-resets each git plugin, installs it into that machine Web profile, appends it to the profile bundle list, optionally copies the settings patch with a backup, and reports when a GitHub key is missing; `remember` and `forget` add or remove a host from the Settings list without touching ~/.ssh/config; `killAll` stops every \`dsh --profile web\` session on that machine, including ones this plugin did not start, and clears its launch pid files (the Desktop app host process keeps running); `updateRemote` updates another machine through the route that installed DSH there (npm, pnpm, or Homebrew cask) and refuses for app-bundle installs, whose own updater must run; `updateLocal` installs the latest DSH for this installation (restart dsh afterwards). The returned URL contains the remote launch token: show it to the user, do not send it anywhere else.',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
         action: {
           type: 'string',
-          enum: ['list', 'check', 'connect', 'disconnect', 'killAll', 'favorite', 'syncInventory', 'exportSync', 'remember', 'forget', 'updateRemote', 'updateLocal'],
+          enum: ['list', 'check', 'connect', 'disconnect', 'killAll', 'favorite', 'syncInventory', 'exportSync', 'syncInstall', 'remember', 'forget', 'updateRemote', 'updateLocal'],
           description: 'Operation to perform.',
         },
         host: {
@@ -1646,7 +1966,7 @@ export function apply(ctx) {
         },
         settings: {
           type: 'boolean',
-          description: 'For `exportSync`: include settings/cordis.patch.yml. Defaults to true.',
+          description: 'For `exportSync`/`syncInstall`: include or apply settings/cordis.patch.yml. Defaults to true.',
         },
       },
       required: ['action'],
@@ -1674,6 +1994,17 @@ export function apply(ctx) {
       if (action === 'disconnect') return { ok: true, ...(await engine.disconnect(host)) }
       if (action === 'killAll') return { ok: true, ...(await engine.killAllSessions(host)) }
       if (action === 'syncInventory') return { ok: true, inventory: await engine.syncInventory() }
+      if (action === 'syncInstall') {
+        return {
+          ok: true,
+          ...(await engine.syncInstall(String(args?.host ?? ''), {
+            dir: args?.dir,
+            plugins: args?.plugins,
+            registry: args?.registry,
+            settings: args?.settings,
+          })),
+        }
+      }
       if (action === 'exportSync') {
         return {
           ok: true,

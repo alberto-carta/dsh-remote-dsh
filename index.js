@@ -1409,9 +1409,20 @@ export function createEngine(options = {}) {
    */
   async function listRemoteSessions(rawHost) {
     const host = requireHost(rawHost)
+    const probed = await probeDsh(host)
     const sessions = await remoteSessions(host)
+    const processResult = await runSsh(
+      host,
+      remoteCommand(probed.prefix ?? 'bash -lc', 'pgrep -f "--profile"" web" 2>/dev/null || true'),
+      { timeoutMs: 30_000 },
+    )
+    const processes = String(processResult.stdout ?? '')
+      .split('\n')
+      .map((line) => Number(line.trim()))
+      .filter((pid) => Number.isSafeInteger(pid) && pid > 0)
     return {
       host,
+      processes,
       sessions: sessions.map((session) => ({
         pid: session.pid,
         port: session.port,

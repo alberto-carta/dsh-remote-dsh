@@ -81,6 +81,12 @@ window.__ModuleLoader__.load({
       sessionsKillSelected: 'kill selected ({count})',
       sessionsSelect: 'select {pid}',
       syncRestart: 'Restart dsh on {host} to load the new plugins.',
+      restartRemote: 'restart remote',
+      restartWarning: 'Restart {host}? {count} DSH session(s) are running there; restarting stops them and starts one fresh session.',
+      restartAnyway: 'restart anyway',
+      restarting: 'restarting…',
+      restarted: 'Restarted {host}.',
+      syncedNoSession: 'Synced; nothing was running on {host}, so there was nothing to restart.',
       syncAuthFlag: 'A GitHub key is missing on {host}: add a deploy key for the private repos, then retry.',
       favoriteRemove: 'Remove {host} from favorites',
       factChannel: 'Installed via',
@@ -258,6 +264,12 @@ window.__ModuleLoader__.load({
       sessionsKillSelected: '终止所选（{count}）',
       sessionsSelect: '选择 {pid}',
       syncRestart: '请重启 {host} 上的 dsh 以加载新插件。',
+      restartRemote: '重启远端',
+      restartWarning: '重启 {host}？那台机器上有 {count} 个 DSH 会话；重启会终止它们并启动一个新会话。',
+      restartAnyway: '仍然重启',
+      restarting: '重启中…',
+      restarted: '已重启 {host}。',
+      syncedNoSession: '已同步；{host} 上没有运行中的会话，无需重启。',
       syncAuthFlag: '{host} 缺少 GitHub 密钥：请为私有仓库添加部署密钥后重试。',
       favoriteRemove: '将 {host} 移出收藏',
       factChannel: '安装方式',
@@ -916,6 +928,8 @@ window.__ModuleLoader__.load({
       const [sessionBusy, setSessionBusy] = React.useState({})
       const [attachNotice, setAttachNotice] = React.useState(null)
       const [sessionSelection, setSessionSelection] = React.useState({})
+      const [confirmRestart, setConfirmRestart] = React.useState({})
+      const [restartBusy, setRestartBusy] = React.useState({})
       const [favoriteBusy, setFavoriteBusy] = React.useState({})
       const [syncInfo, setSyncInfo] = React.useState(null)
       const [syncDir, setSyncDir] = React.useState('')
@@ -1361,6 +1375,64 @@ window.__ModuleLoader__.load({
         void refresh()
       })
 
+      const runningInfo = async (host) => {
+        const data = await post('sessions', { host })
+        return {
+          sessions: Array.isArray(data.sessions) ? data.sessions : [],
+          processes: Array.isArray(data.processes) ? data.processes : [],
+        }
+      }
+
+      const restartRemoteHost = async (host) => {
+        setConfirmRestart((previous) => {
+          if (previous[host] === undefined) return previous
+          const next = { ...previous }
+          delete next[host]
+          return next
+        })
+        setRestartBusy((previous) => ({ ...previous, [host]: true }))
+        try {
+          await post('killAll', { host })
+          const data = await post('connect', { host })
+          const session = normalizeSession(data && data.session, host)
+          if (session !== null) {
+            setSessions((previous) => ({ ...previous, [host]: session }))
+            setExpanded((previous) => (previous[host] === true ? previous : { ...previous, [host]: true }))
+            if (session.url !== '' && mountedRef.current) {
+              try {
+                window.open(session.url, '_blank', 'noopener,noreferrer')
+              } catch {
+                // The URL is shown on the card when the popup is blocked.
+              }
+            }
+          }
+          setHostNotice(host, t('restarted', { host }))
+          void refresh()
+        } catch (error) {
+          setHostError(host, errorMessage(error) || t('unknownError'))
+        } finally {
+          setRestartBusy((previous) => ({ ...previous, [host]: false }))
+        }
+      }
+
+      const requestRestart = async (host, options = {}) => {
+        if (restartBusy[host] === true) return
+        try {
+          const info = await runningInfo(host)
+          if (info.processes.length > 0 || info.sessions.length > 0) {
+            setConfirmRestart((previous) => ({ ...previous, [host]: info }))
+            return
+          }
+          if (options.auto === true) {
+            setHostNotice(host, t('syncedNoSession', { host }))
+            return
+          }
+          await restartRemoteHost(host)
+        } catch (error) {
+          setHostError(host, errorMessage(error) || t('unknownError'))
+        }
+      }
+
       const installSyncTo = async (host) => {
         if (syncInstallBusy || host === '') return
         setSyncInstallBusy(true)
@@ -1392,10 +1464,15 @@ window.__ModuleLoader__.load({
           })
           setSyncInstallResult({
             host: String(data.host ?? host),
+            localVersion: data.localVersion,
+            remoteVersion: data.remoteVersion,
             installed: Array.isArray(data.installed) ? data.installed : [],
             restartRequired: data.restartRequired === true,
           })
           void refresh()
+          if (data.restartRequired === true) {
+            void requestRestart(host, { auto: true })
+          }
         } catch (error) {
           setSyncInstallError(errorMessage(error) || t('unknownError'))
           setSyncInstallErrorHost(host)
@@ -1598,6 +1675,12 @@ window.__ModuleLoader__.load({
                 onClick: () => { void killSessions(row.host, selected) },
               }, t('sessionsKillSelected', { count: String(selected.length) }))
               : null,
+            h('button', {
+              type: 'button',
+              style: styles.quiet,
+              disabled: busy || restartBusy[row.host] === true,
+              onClick: () => { void requestRestart(row.host) },
+            }, restartBusy[row.host] === true ? t('restarting') : t('restartRemote')),
             (hosts.capabilities ?? []).includes('killAll')
               ? h('button', {
                 type: 'button',
@@ -1637,6 +1720,37 @@ window.__ModuleLoader__.load({
                       style: styles.quietDanger,
                       onClick: () => { void killSessionAt(row.host, Number(entry.pid)) },
                     }, t('sessionsKill'))))),
+          confirmRestart[row.host] !== undefined
+            ? h('div', { style: styles.confirm },
+              h('p', { style: styles.confirmText }, t('restartWarning', {
+                host: row.host,
+                count: String(confirmRestart[row.host].sessions.length > 0
+                  ? confirmRestart[row.host].sessions.length
+                  : confirmRestart[row.host].processes.length),
+              })),
+              h('p', { style: styles.meta }, confirmRestart[row.host].sessions.length > 0
+                ? confirmRestart[row.host].sessions.map((entry) => `pid ${String(entry.pid)}${entry.port ? ` :${String(entry.port)}` : ''}`).join(', ')
+                : `pids ${confirmRestart[row.host].processes.join(', ')}`),
+              h('div', { style: styles.actions },
+                h('button', {
+                  type: 'button',
+                  style: styles.button,
+                  disabled: restartBusy[row.host] === true,
+                  onClick: () => {
+                    setConfirmRestart((previous) => {
+                      const next = { ...previous }
+                      delete next[row.host]
+                      return next
+                    })
+                  },
+                }, t('cancel')),
+                h('button', {
+                  type: 'button',
+                  style: styles.quietDanger,
+                  disabled: restartBusy[row.host] === true,
+                  onClick: () => { void restartRemoteHost(row.host) },
+                }, restartBusy[row.host] === true ? t('restarting') : t('restartAnyway'))))
+            : null,
           notice !== null
             ? h('p', { style: styles.meta },
               t('sessionAttachOpened', { url: notice.url }),

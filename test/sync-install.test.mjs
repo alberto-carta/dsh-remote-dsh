@@ -72,6 +72,7 @@ function baseResponder(overrides = () => undefined) {
     if (joined.includes('dsh --version')) return { code: 0, stdout: '0.2.2-rc.5\n' }
     if (joined.includes('git --version')) return { code: 0, stdout: 'git version 2.43.0\n' }
     if (joined.includes('profiles/web')) return { code: 0, stdout: '/home/u/.dsh/profiles/web' }
+    if (joined.includes('printf "%s" "$HOME"')) return { code: 0, stdout: '/home/u' }
     return { code: 0, stdout: '' }
   }
 }
@@ -95,7 +96,7 @@ test('syncInstall clones git plugins, installs them and updates the bundle list'
     assert.equal(registry?.ok, true)
     const joined = calls.map((call) => call.joined).join('\n')
     assert.ok(joined.includes("git@github.com:alberto-carta/alpha.git"), 'clone uses the recorded remote')
-    assert.match(joined, /dsh plugin --profile web add '\$HOME\/\.dsh\/remote-dsh\/repos\/local__alpha'/)
+    assert.match(joined, /dsh plugin --profile web add '\/home\/u\/\.dsh\/remote-dsh\/repos\/local__alpha'/)
     assert.match(joined, /dsh plugin --profile web add 'web-plugin@1\.2\.3'/)
     assert.match(joined, /perl -e/)
     assert.ok(inputs.some((input) => input.includes('id: theme')), 'settings patch uploaded')

@@ -42,8 +42,14 @@ export const inject = ['tools', 'webServer', 'connection']
 const ROUTE_PREFIX = '/remote-dsh/api'
 /** Maximum JSON request body in bytes. */
 const BODY_LIMIT = 16 * 1024
-/** SSH options every command shares: never prompt, never hang on connect. */
-const SSH_BASE = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10']
+/** SSH options every command shares: never prompt, never hang on connect, and reuse one connection. */
+const SSH_BASE = [
+  '-o', 'BatchMode=yes',
+  '-o', 'ConnectTimeout=10',
+  '-o', 'ControlMaster=auto',
+  '-o', 'ControlPath=/tmp/dsh-remote-dsh-%C',
+  '-o', 'ControlPersist=120',
+]
 /** Keep long-lived channels alive and detect a dead peer. */
 const SSH_KEEPALIVE = ['-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3']
 /** How long a remote DSH may take to print its URL (first run writes a profile). */
@@ -540,6 +546,28 @@ export function createEngine(options = {}) {
     })
   }
 
+  /** First and last part of a command error, so a CLI message is not reduced to a stack tail. */
+  function errorDetail(text, limit = 900) {
+    const value = String(text ?? '').trim()
+    if (value.length <= limit) return value
+    return `${value.slice(0, 500)} … ${value.slice(value.length - 350)}`
+  }
+
+  /**
+   * The remote home directory, resolved once so commands never pass a literal
+   * `$HOME` to a package manager.
+   * @param {string} host - SSH destination.
+   * @param {string} prefix - the working PATH prefix.
+   */
+  async function remoteHome(host, prefix) {
+    const result = await runSsh(host, remoteCommand(prefix, 'printf "%s" "$HOME"'), { timeoutMs: 20_000 })
+    const value = result.stdout.trim()
+    if (result.code !== 0 || !value.startsWith('/')) {
+      throw new Error(`Could not read the home directory on ${host}: ${errorDetail(result.stderr || result.stdout)}`)
+    }
+    return value
+  }
+
   /** Whether a git failure looks like missing credentials rather than a real error. */
   function looksLikeAuthFailure(text) {
     return /Permission denied \(publickey\)|Could not read from remote repository|Authentication failed|Host key verification failed|Repository not found|terminal prompts disabled/i.test(text)
@@ -634,6 +662,8 @@ export function createEngine(options = {}) {
       throw new Error(`git is not available on ${host}. Install git there before syncing plugins.`)
     }
     const profileDir = await remoteProfileDirectory(host, prefix)
+    const homeDir = await remoteHome(host, prefix)
+    const reposRoot = `${homeDir}/.dsh/remote-dsh/repos`
 
     const installed = []
     const bundleNames = []
@@ -647,14 +677,14 @@ export function createEngine(options = {}) {
         continue
       }
       const slug = String(plugin.name).replace(/^@/, '').replace(/[^A-Za-z0-9._-]+/g, '__')
-      const target = `$HOME/.dsh/remote-dsh/repos/${slug}`
+      const target = `${reposRoot}/${slug}`
       const script = [
-        'mkdir -p "$HOME/.dsh/remote-dsh/repos"',
-        `if [ -d "${target}/.git" ]; then git -C "${target}" fetch --quiet origin && git -C "${target}" reset --hard --quiet ${plugin.commit}; else git clone --quiet ${shellQuote(plugin.repo)} "${target}" && git -C "${target}" reset --hard --quiet ${plugin.commit}; fi`,
+        `mkdir -p ${shellQuote(reposRoot)}`,
+        `if [ -d ${shellQuote(`${target}/.git`)} ]; then git -C ${shellQuote(target)} fetch --quiet origin && git -C ${shellQuote(target)} reset --hard --quiet ${plugin.commit}; else git clone --quiet ${shellQuote(plugin.repo)} ${shellQuote(target)} && git -C ${shellQuote(target)} reset --hard --quiet ${plugin.commit}; fi`,
       ].join(' && ')
       const cloned = await runSsh(host, remoteCommand(prefix, script), { timeoutMs: 300_000 })
       if (cloned.code !== 0) {
-        const detail = tail((cloned.stderr || cloned.stdout).trim(), 500)
+        const detail = errorDetail((cloned.stderr || cloned.stdout).trim())
         installed.push({
           name: plugin.name,
           kind: 'git',
@@ -675,7 +705,7 @@ export function createEngine(options = {}) {
           kind: 'git',
           ok: false,
           ...(looksLikeAuthFailure(added.stderr) ? { authFailed: true } : {}),
-          error: tail((added.stderr || added.stdout).trim(), 500),
+          error: errorDetail((added.stderr || added.stdout).trim()),
         })
         continue
       }
@@ -698,7 +728,7 @@ export function createEngine(options = {}) {
           name: plugin.name,
           kind: 'registry',
           ok: false,
-          error: tail((added.stderr || added.stdout).trim(), 500),
+          error: errorDetail((added.stderr || added.stdout).trim()),
         })
         continue
       }
@@ -730,14 +760,14 @@ export function createEngine(options = {}) {
       if (content === null) {
         installed.push({ name: 'settings', kind: 'settings', ok: false, error: 'The bundle has no settings/cordis.patch.yml.' })
       } else {
-        const inbox = '$HOME/.dsh/remote-dsh/sync-inbox/cordis.patch.yml'
+        const inbox = `${homeDir}/.dsh/remote-dsh/sync-inbox/cordis.patch.yml`
         const uploaded = await runSshInput(
           host,
-          remoteCommand(prefix, `mkdir -p "$HOME/.dsh/remote-dsh/sync-inbox" && cat > ${shellQuote(inbox)}`),
+          remoteCommand(prefix, `mkdir -p ${shellQuote(`${homeDir}/.dsh/remote-dsh/sync-inbox`)} && cat > ${shellQuote(inbox)}`),
           content,
         )
         if (uploaded.code !== 0) {
-          installed.push({ name: 'settings', kind: 'settings', ok: false, error: tail((uploaded.stderr || uploaded.stdout).trim(), 400) })
+          installed.push({ name: 'settings', kind: 'settings', ok: false, error: errorDetail((uploaded.stderr || uploaded.stdout).trim()) })
         } else {
           const patchPath = join(profileDir, 'cordis.patch.yml')
           const applied = await runSsh(
@@ -749,7 +779,7 @@ export function createEngine(options = {}) {
             { timeoutMs: 30_000 },
           )
           if (applied.code !== 0) {
-            installed.push({ name: 'settings', kind: 'settings', ok: false, error: tail((applied.stderr || applied.stdout).trim(), 400) })
+            installed.push({ name: 'settings', kind: 'settings', ok: false, error: errorDetail((applied.stderr || applied.stdout).trim()) })
           } else {
             settingsApplied = true
             installed.push({ name: 'settings', kind: 'settings', ok: true })
@@ -798,6 +828,23 @@ export function createEngine(options = {}) {
    * @param {{ timeoutMs?: number }} [runOptions] - per-command timeout.
    */
   function runSsh(host, command, runOptions = {}) {
+    return runSshWithRetry(host, command, runOptions)
+  }
+
+  /**
+   * Retry one ssh command once when the TCP/ssh handshake itself was reset,
+   * which a rate-limiting sshd or a flaky link produces.
+   */
+  async function runSshWithRetry(host, command, runOptions = {}) {
+    const first = await runSshOnce(host, command, runOptions)
+    if (first.code === 255 && /kex_exchange_identification|Connection reset|Connection closed|Connection reopened|Connection timed out|Connection refused/i.test(first.stderr)) {
+      await new Promise((resolve) => setTimeout(resolve, 1_500))
+      return runSshOnce(host, command, runOptions)
+    }
+    return first
+  }
+
+  function runSshOnce(host, command, runOptions = {}) {
     const timeoutMs = runOptions.timeoutMs ?? VERSION_TIMEOUT_MS
     return new Promise((resolve) => {
       let stdout = ''

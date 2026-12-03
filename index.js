@@ -81,7 +81,7 @@ const LOCATE_SCRIPT = [
  * pgrep pattern for Web Hosts; the bracket keeps pgrep from matching its own
  * command line and from parsing the leading "--profile" as an option.
  */
-export const DSH_PROCESS_PATTERN = '[d]sh .*--profile web'
+export const DSH_PROCESS_PATTERN = '([d]sh --profile web|[d]sh-desktop-host.*--profile web)'
 
 /**
  * Remote script that stops every `dsh --profile web` process and clears the

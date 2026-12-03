@@ -104,6 +104,7 @@ window.__ModuleLoader__.load({
       killAllBody: 'This stops every dsh --profile web process on {host}, including sessions this plugin did not start. The DeepSeek Harness app itself keeps running.',
       killAllConfirm: 'Stop all',
       stoppingAll: 'Stopping…',
+      noticeAttached: 'Attached to the running session.',
       noticeKilled: 'Stopped {count} DSH process(es) on that machine.',
       noticeKilledPids: 'Stopped {count} DSH process(es) on that machine (pids {pids}).',
       sessionEphemeral: 'ephemeral session',
@@ -280,6 +281,7 @@ window.__ModuleLoader__.load({
       killAllBody: '这会终止 {host} 上所有 dsh --profile web 进程，包括不是本插件启动的会话。DeepSeek Harness 应用本身会继续运行。',
       killAllConfirm: '全部终止',
       stoppingAll: '终止中…',
+      noticeAttached: '已附加到运行中的会话。',
       noticeKilled: '已在那台机器上终止 {count} 个 DSH 进程。',
       noticeKilledPids: '已在那台机器上终止 {count} 个 DSH 进程（pid：{pids}）。',
       sessionEphemeral: '临时会话',
@@ -539,6 +541,12 @@ window.__ModuleLoader__.load({
         flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis',
         whiteSpace: 'nowrap', color: 'var(--dsw-alias-label-secondary)',
       },
+      footerSession: {
+        display: 'flex', alignItems: 'center', gap: '6px', flex: '1 0 100%', width: '100%',
+        order: 100, padding: '4px 2px', fontSize: '11px', lineHeight: '16px',
+        color: 'var(--dsw-alias-label-secondary)',
+      },
+      footerSessionText: { flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
       sessionWrap: {
         position: 'fixed', left: '12px', bottom: '52px', zIndex: 30,
         display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '6px',
@@ -1231,28 +1239,69 @@ window.__ModuleLoader__.load({
         }
       }
 
-      const connectHost = (host) => runHostAction(host, 'connect', async () => {
-        const data = await post('connect', { host })
-        const session = normalizeSession(data && data.session, host)
-        if (session === null) throw new Error(t('unknownError'))
-        setSessions((previous) => ({ ...previous, [host]: session }))
-        setExpanded((previous) => (previous[host] === true ? previous : { ...previous, [host]: true }))
-        void refresh()
-        if (session.url === '') {
-          setHostNotice(host, t('noticeConnected'))
-        } else {
+      const connectHost = (host) => {
+        let tab = null
+        if (mountedRef.current) {
+          try {
+            tab = window.open('', '_blank')
+          } catch {
+            tab = null
+          }
+        }
+        return runHostAction(host, 'connect', async () => {
+          let session = null
+          let attached = false
+          try {
+            const listed = await post('sessions', { host })
+            const persistent = Array.isArray(listed.sessions)
+              ? listed.sessions.find((entry) => entry.persistent === true)
+              : undefined
+            if (persistent !== undefined) {
+              const attachedData = await post('attachSession', { host, pid: Number(persistent.pid) })
+              attached = true
+              session = normalizeSession({
+                state: 'connected',
+                url: String(attachedData.url ?? ''),
+                localPort: attachedData.localPort,
+                remotePort: attachedData.remotePort,
+              }, host)
+            }
+          } catch {
+            session = null
+          }
+          if (session === null) {
+            const data = await post('connect', { host })
+            session = normalizeSession(data && data.session, host)
+          }
+          if (session === null) throw new Error(t('unknownError'))
+          setSessions((previous) => ({ ...previous, [host]: session }))
+          setExpanded((previous) => (previous[host] === true ? previous : { ...previous, [host]: true }))
+          void refresh()
           let opened = null
-          if (mountedRef.current) {
-            try {
-              opened = window.open(session.url, '_blank', 'noopener,noreferrer')
-            } catch {
-              opened = null
+          if (session.url !== '' && mountedRef.current) {
+            if (tab !== null && typeof tab === 'object') {
+              try {
+                tab.opener = null
+                tab.location.replace(session.url)
+                opened = tab
+              } catch {
+                opened = null
+              }
+            }
+            if (opened === null) {
+              try {
+                opened = window.open(session.url, '_blank', 'noopener,noreferrer')
+              } catch {
+                opened = null
+              }
             }
           }
-          setHostNotice(host, opened == null ? t('noticeConnectedManual') : t('noticeConnected'))
-        }
-        void checkHost(host)
-      })
+          setHostNotice(host, attached
+            ? t('noticeAttached')
+            : opened == null && session.url !== '' ? t('noticeConnectedManual') : t('noticeConnected'))
+          void checkHost(host)
+        })
+      }
 
       const stopHost = (host) => runHostAction(host, 'disconnect', async () => {
         await post('disconnect', { host })
@@ -1639,12 +1688,14 @@ window.__ModuleLoader__.load({
                     h('span', { style: styles.checkLabel }, `pid ${String(entry.pid)}`),
                     h('span', { style: styles.checkMeta }, `${entry.port === null || entry.port === undefined ? '' : `:${String(entry.port)} · `}${entry.persistent === true ? t('sessionsPersistentTag') : t('sessionsEphemeralTag')}${typeof entry.startedAt === 'number' ? ` · ${new Date(entry.startedAt).toLocaleTimeString()}` : ''}`),
                     h('span', { style: styles.spacer }),
-                    h('button', {
-                      type: 'button',
-                      style: styles.button,
-                      disabled: busy,
-                      onClick: () => { void attachToSession(row.host, Number(entry.pid)) },
-                    }, t('sessionsAttach')),
+                    entry.persistent === true
+                      ? h('button', {
+                        type: 'button',
+                        style: styles.button,
+                        disabled: busy,
+                        onClick: () => { void attachToSession(row.host, Number(entry.pid)) },
+                      }, t('sessionsAttach'))
+                      : null,
                     h('button', {
                       type: 'button',
                       style: styles.quietDanger,
@@ -2280,11 +2331,13 @@ window.__ModuleLoader__.load({
      * instead of inside either component.
      */
     /** Bottom-left shell bar that reports an SSH-launched, ephemeral Host. */
-    function makeSessionBar() {
-      return function SessionBar(props) {
+    /** Footer row between the SSH/git actions and the account row. */
+    function makeFooterSession() {
+      return function SessionFooter(props) {
         const t = typeof props?.t === 'function' ? props.t : (key) => key
+        const wide = props?.wide !== false
         const [session, setSession] = React.useState(null)
-        const [open, setOpen] = React.useState(false)
+        const [confirming, setConfirming] = React.useState(false)
         const [detaching, setDetaching] = React.useState(false)
         const [error, setError] = React.useState('')
         React.useEffect(() => {
@@ -2315,7 +2368,7 @@ window.__ModuleLoader__.load({
             window.clearInterval(timer)
           }
         }, [detaching])
-        if (session === null || session.launchedThroughSsh !== true) return null
+        if (!wide || session === null || session.launchedThroughSsh !== true) return null
         const persistent = session.persistent === true
         const detachNow = async () => {
           setError('')
@@ -2330,48 +2383,45 @@ window.__ModuleLoader__.load({
             if (response.ok !== true || data === null || data.ok !== true) {
               throw new Error(String(data?.error ?? `HTTP ${String(response.status)}`))
             }
-            setOpen(false)
+            setConfirming(false)
             window.setTimeout(() => { window.location.replace('/') }, 6_000)
           } catch (caught) {
             setDetaching(false)
             setError(t('sessionDetachError', { error: String(caught?.message ?? caught) }))
           }
         }
-        return h('div', { style: styles.sessionWrap },
-          open
-            ? h('div', { style: styles.sessionPanel },
-              h('p', { style: styles.sessionHint }, t('sessionDetachConfirm')),
-              h('div', { style: styles.actions },
-                h('button', {
-                  type: 'button', style: styles.sessionAction,
-                  onClick: () => { setOpen(false) },
-                }, t('cancel')),
-                h('button', {
-                  type: 'button', style: styles.sessionAction,
-                  disabled: detaching,
-                  onClick: () => { void detachNow() },
-                }, detaching ? t('sessionDetaching') : t('sessionDetachNow'))),
-              error !== '' ? h('p', { style: styles.sessionError, role: 'alert' }, error) : null)
-            : null,
-          h('div', { style: styles.sessionBar },
-            h('span', {
-              style: { ...styles.sessionDot, background: persistent ? 'var(--dsw-alias-state-success-primary)' : 'var(--dsw-alias-state-warn-primary)' },
-              'aria-hidden': 'true',
-            }),
-            h('span', { style: styles.sessionText }, persistent
-              ? t('sessionDetachedMessage')
-              : detaching ? t('sessionDetaching') : t('sessionEphemeral')),
-            h('button', {
-              type: 'button', style: styles.sessionAction,
-              disabled: detaching,
-              onClick: () => {
-                if (persistent) {
-                  window.location.replace('/')
-                  return
-                }
-                setOpen((value) => value !== true)
-              },
-            }, persistent ? t('sessionReattach') : t('sessionDetach'))))
+        return h('div', { style: styles.footerSession },
+          persistent
+            ? h(React.Fragment, null,
+              h('span', { style: styles.footerSessionText }, t('sessionDetachedMessage')),
+              h('button', {
+                type: 'button',
+                style: styles.sessionAction,
+                onClick: () => { window.location.replace('/') },
+              }, t('sessionReattach')))
+            : detaching
+              ? h('span', { style: styles.footerSessionText }, t('sessionDetaching'))
+              : confirming
+                ? h(React.Fragment, null,
+                  h('span', { style: styles.footerSessionText }, t('sessionDetachConfirm')),
+                  h('button', {
+                    type: 'button',
+                    style: styles.sessionAction,
+                    onClick: () => { void detachNow() },
+                  }, t('sessionDetachNow')),
+                  h('button', {
+                    type: 'button',
+                    style: styles.sessionAction,
+                    onClick: () => { setConfirming(false) },
+                  }, t('cancel')))
+                : h(React.Fragment, null,
+                  h('span', { style: styles.footerSessionText }, t('sessionEphemeral')),
+                  h('button', {
+                    type: 'button',
+                    style: styles.sessionAction,
+                    onClick: () => { setConfirming(true) },
+                  }, t('sessionDetach'))),
+          error !== '' ? h('span', { style: styles.sessionError, role: 'alert' }, error) : null)
       }
     }
 
@@ -2508,7 +2558,15 @@ window.__ModuleLoader__.load({
         ctx.effect(() => ctx.locale.register(NS, { en: EN, zh: ZH }), 'remote-dsh: dictionaries')
         const t = ctx.locale.bind(NS)
         const launcher = createLauncher()
-        ctx.slots.inject('settings.section', () => ctx.slots.register({
+        if (typeof document !== 'undefined' && document.head !== undefined) {
+        const layoutTag = document.createElement('style')
+        layoutTag.dataset.plugin = 'remote-dsh'
+        layoutTag.dataset.pluginCss = 'remote-dsh/footer-wrap'
+        layoutTag.textContent = 'div:has(> [data-slot="sidebar.footer.action"]){flex-wrap:wrap;align-items:center}'
+        document.head.appendChild(layoutTag)
+        ctx.effect(() => () => { layoutTag.remove() }, 'remote-dsh: footer layout')
+      }
+      ctx.slots.inject('settings.section', () => ctx.slots.register({
           name: 'settings.section',
           id: 'remote-dsh',
           order: 60,
@@ -2527,12 +2585,12 @@ window.__ModuleLoader__.load({
           order: 30,
           locale: NS,
         }, makeDialog(launcher)))
-        ctx.slots.inject('shell.overlay', () => ctx.slots.register({
-          name: 'shell.overlay',
-          id: 'remote-dsh-session',
-          order: 32,
+        ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({
+          name: 'sidebar.footer.action',
+          id: 'remote-dsh-detach',
+          order: 46,
           locale: NS,
-        }, makeSessionBar()))
+        }, makeFooterSession()))
       },
     }
   },

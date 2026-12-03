@@ -94,6 +94,16 @@ window.__ModuleLoader__.load({
       killAllConfirm: 'Stop all',
       stoppingAll: 'Stopping…',
       noticeKilled: 'Stopped {count} DSH process(es) on that machine.',
+      noticeKilledPids: 'Stopped {count} DSH process(es) on that machine (pids {pids}).',
+      sessionEphemeral: 'remote ephemeral session',
+      sessionPersistent: 'persistent session ({transport})',
+      sessionDetach: 'detach',
+      sessionDetails: 'details',
+      sessionDetachedLabel: 'detached',
+      sessionCommandHint: 'This process is owned by your SSH session. Stop it first (Ctrl-C, which ends any running turn), then run this to keep it alive:',
+      sessionPersistentHint: 'This process survives your terminal. pid {pid}, port {port}, started {started}.',
+      sessionCopy: 'copy command',
+      sessionCopied: 'copied',
       lead: 'The list below comes from your ~/.ssh/config, and you can add any other SSH destination here.',
       hostsTitle: 'Remote computers',
       hostLabel: 'SSH destination',
@@ -239,6 +249,16 @@ window.__ModuleLoader__.load({
       killAllConfirm: '全部终止',
       stoppingAll: '终止中…',
       noticeKilled: '已在那台机器上终止 {count} 个 DSH 进程。',
+      noticeKilledPids: '已在那台机器上终止 {count} 个 DSH 进程（pid：{pids}）。',
+      sessionEphemeral: '远程临时会话',
+      sessionPersistent: '持久会话（{transport}）',
+      sessionDetach: '分离',
+      sessionDetails: '详情',
+      sessionDetachedLabel: '已分离',
+      sessionCommandHint: '此进程归你的 SSH 会话所有。请先停止它（Ctrl-C，会终止正在运行的回合），然后运行以下命令使其常驻：',
+      sessionPersistentHint: '此进程不依赖终端。pid {pid}，端口 {port}，启动于 {started}。',
+      sessionCopy: '复制命令',
+      sessionCopied: '已复制',
       lead: '下面的列表来自你的 ~/.ssh/config，也可以在这里添加其他 SSH 目标。',
       hostsTitle: '远程计算机',
       hostLabel: 'SSH 目标',
@@ -476,6 +496,33 @@ window.__ModuleLoader__.load({
       checkMeta: {
         flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis',
         whiteSpace: 'nowrap', color: 'var(--dsw-alias-label-secondary)',
+      },
+      sessionWrap: {
+        position: 'fixed', left: '12px', bottom: '52px', zIndex: 30,
+        display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '6px',
+      },
+      sessionBar: {
+        display: 'flex', alignItems: 'center', gap: '8px', padding: '5px 9px',
+        borderRadius: '999px', fontSize: '11px', lineHeight: '16px',
+        color: 'var(--dsw-alias-label-secondary)',
+        border: '1px solid var(--dsw-alias-border-l1)', background: 'var(--dsw-alias-bg-layer-1)',
+      },
+      sessionDot: { width: '7px', height: '7px', borderRadius: '50%', flex: '0 0 auto' },
+      sessionText: { whiteSpace: 'nowrap' },
+      sessionAction: {
+        font: 'inherit', fontSize: '11px', lineHeight: '16px', padding: '1px 6px', borderRadius: '6px',
+        cursor: 'pointer', color: 'var(--dsw-alias-label-primary)', background: 'transparent',
+        border: '1px solid var(--dsw-alias-border-l1)',
+      },
+      sessionPanel: {
+        display: 'flex', flexDirection: 'column', gap: '6px', padding: '10px 12px', maxWidth: '420px',
+        borderRadius: '10px', border: '1px solid var(--dsw-alias-border-l1)',
+        background: 'var(--dsw-alias-bg-overlay)', fontSize: '11px', lineHeight: '16px',
+      },
+      sessionHint: { margin: 0, color: 'var(--dsw-alias-label-secondary)' },
+      sessionCommand: {
+        margin: 0, fontFamily: MONO_FONT, fontSize: '11px', lineHeight: '16px',
+        color: 'var(--dsw-alias-label-primary)', wordBreak: 'break-all', userSelect: 'text',
       },
       syncBox: {
         display: 'flex', flexDirection: 'column', gap: '10px', padding: '14px', marginTop: '4px',
@@ -1111,7 +1158,10 @@ window.__ModuleLoader__.load({
         void runHostAction(host, 'killAll', async () => {
           const data = await post('killAll', { host })
           const count = Number.isFinite(Number(data.killed)) ? Number(data.killed) : 0
-          setHostNotice(host, t('noticeKilled', { count: String(count) }))
+          const pids = Array.isArray(data.pids) ? data.pids.map((pid) => String(pid)) : []
+          setHostNotice(host, pids.length === 0
+            ? t('noticeKilled', { count: String(count) })
+            : t('noticeKilledPids', { count: String(count), pids: pids.join(', ') }))
           setSessions((previous) => {
             if (previous[host] === undefined) return previous
             const next = { ...previous }
@@ -2016,6 +2066,76 @@ window.__ModuleLoader__.load({
      * The two surfaces are separate slot registrations, so the state lives here
      * instead of inside either component.
      */
+    /** Bottom-left shell bar that reports an SSH-launched, ephemeral Host. */
+    function makeSessionBar() {
+      return function SessionBar(props) {
+        const t = typeof props?.t === 'function' ? props.t : (key) => key
+        const [session, setSession] = React.useState(null)
+        const [open, setOpen] = React.useState(false)
+        const [copied, setCopied] = React.useState(false)
+        React.useEffect(() => {
+          let live = true
+          const load = async () => {
+            try {
+              const response = await fetch('/remote-dsh/api/session', { headers: { accept: 'application/json' } })
+              if (response.ok !== true) {
+                if (live) setSession(null)
+                return
+              }
+              const data = await response.json().catch(() => null)
+              if (live && data !== null && data.ok === true && data.session !== null && typeof data.session === 'object') {
+                setSession(data.session)
+              }
+            } catch {
+              if (live) setSession(null)
+            }
+          }
+          void load()
+          const timer = window.setInterval(() => { void load() }, 60_000)
+          return () => {
+            live = false
+            window.clearInterval(timer)
+          }
+        }, [])
+        if (session === null || session.launchedThroughSsh !== true) return null
+        const persistent = session.persistent === true
+        const transport = session.systemd === true ? 'systemd' : session.tmux === true ? 'tmux' : t('sessionDetachedLabel')
+        const copyCommand = () => {
+          void navigator.clipboard?.writeText(String(session.detachCommand ?? '')).then(() => {
+            setCopied(true)
+            window.setTimeout(() => { setCopied(false) }, 1_500)
+          }).catch(() => {})
+        }
+        return h('div', { style: styles.sessionWrap },
+          open ? h('div', { style: styles.sessionPanel },
+            h('p', { style: styles.sessionHint }, persistent
+              ? t('sessionPersistentHint', {
+                pid: String(session.pid),
+                port: String(session.port ?? ''),
+                started: new Date(Number(session.startedAt) || Date.now()).toLocaleString(),
+              })
+              : t('sessionCommandHint')),
+            !persistent ? h('p', { style: styles.sessionCommand }, String(session.detachCommand ?? '')) : null,
+            !persistent ? h('div', null,
+              h('button', {
+                type: 'button', style: styles.sessionAction,
+                onClick: () => { copyCommand() },
+              }, copied ? t('sessionCopied') : t('sessionCopy'))) : null) : null,
+          h('div', { style: styles.sessionBar },
+            h('span', {
+              style: { ...styles.sessionDot, background: persistent ? 'var(--dsw-alias-state-success-primary)' : 'var(--dsw-alias-state-warn-primary)' },
+              'aria-hidden': 'true',
+            }),
+            h('span', { style: styles.sessionText }, persistent
+              ? t('sessionPersistent', { transport })
+              : t('sessionEphemeral')),
+            h('button', {
+              type: 'button', style: styles.sessionAction,
+              onClick: () => { setOpen((value) => value !== true) },
+            }, persistent ? t('sessionDetails') : t('sessionDetach'))))
+      }
+    }
+
     function createLauncher() {
       const listeners = new Set()
       return {
@@ -2189,6 +2309,12 @@ window.__ModuleLoader__.load({
           order: 30,
           locale: NS,
         }, makeDialog(launcher)))
+        ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+          name: 'shell.overlay',
+          id: 'remote-dsh-session',
+          order: 32,
+          locale: NS,
+        }, makeSessionBar()))
       },
     }
   },

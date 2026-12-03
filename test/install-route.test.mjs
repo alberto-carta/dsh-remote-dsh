@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { classifyInstallation, createEngine } from '../index.js'
+import { classifyInstallation, createEngine, sessionSnapshot } from '../index.js'
 
 /** A spawn stand-in that answers ssh/npm calls from a scripted responder. */
 function fakeSpawn(responder) {
@@ -85,7 +85,7 @@ test('connect refuses a host without DSH and never installs anything', async () 
 
 test('killAllSessions reports the stopped count and forgets local sessions', async () => {
   const { spawn } = fakeSpawn((joined) => {
-    if (joined.includes('killed=')) return { code: 0, stdout: 'killed=2\n' }
+    if (joined.includes('killed=')) return { code: 0, stdout: 'PID 11\nPID 22\nkilled=2\n' }
     if (joined.includes('dsh --version')) return { code: 0, stdout: '0.2.2-rc.5\n' }
     if (joined.includes('command -v dsh')) return { code: 0, stdout: 'dsh=/usr/local/bin/dsh\nreal=/usr/local/bin/dsh\n' }
     return { code: 0, stdout: '' }
@@ -93,6 +93,24 @@ test('killAllSessions reports the stopped count and forgets local sessions', asy
   const engine = createEngine({ spawn, env: {} })
   const result = await engine.killAllSessions('macstudio')
   assert.equal(result.killed, 2)
+  assert.deepEqual(result.pids, [11, 22])
   assert.deepEqual(engine.sessions(), [])
   await engine.dispose()
+})
+
+test('sessionSnapshot reports SSH launches and persistent transports', () => {
+  const ssh = sessionSnapshot('http://127.0.0.1:3080', { SSH_TTY: '/dev/pts/3', DSH_PROFILE: 'web' })
+  assert.equal(ssh.launchedThroughSsh, true)
+  assert.equal(ssh.persistent, false)
+  assert.equal(ssh.port, '3080')
+  assert.match(ssh.detachCommand, /tmux new -d -s dsh-web 'dsh --profile web --no-open --port 3080'/)
+  const local = sessionSnapshot(null, {})
+  assert.equal(local.launchedThroughSsh, false)
+  const tmux = sessionSnapshot('http://127.0.0.1:3180', { SSH_CONNECTION: '1 2 3 4', TMUX: '/tmp/tmux-1/default,1,0', DSH_PROFILE: 'web' })
+  assert.equal(tmux.persistent, true)
+  assert.equal(tmux.tmux, true)
+  assert.match(tmux.detachCommand, /--port 3180/)
+  const systemd = sessionSnapshot('http://127.0.0.1:3080', { INVOCATION_ID: 'abc' })
+  assert.equal(systemd.persistent, true)
+  assert.equal(systemd.systemd, true)
 })

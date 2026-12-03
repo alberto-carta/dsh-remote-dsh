@@ -29,7 +29,7 @@ import { spawn as nodeSpawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { cp, mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises'
 import { connect as netConnect, createServer } from 'node:net'
-import { homedir } from 'node:os'
+import { homedir, hostname } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { collectSshHosts } from './lib/ssh-config.js'
 
@@ -86,7 +86,7 @@ const KILL_SCRIPT = [
   'pat="--profile"" web"',
   'pids="$(pgrep -f "$pat" 2>/dev/null)"',
   'n=0',
-  'if [ -n "$pids" ]; then n="$(printf "%s\\n" "$pids" | grep -c .)"; kill $pids 2>/dev/null; sleep 1; kill -9 $pids 2>/dev/null; fi',
+  'if [ -n "$pids" ]; then n="$(printf "%s\\n" "$pids" | grep -c .)"; for pid in $pids; do printf "PID %s\\n" "$pid"; done; kill $pids 2>/dev/null; sleep 1; kill -9 $pids 2>/dev/null; fi',
   'rm -rf "$HOME/.cache/dsh-remote-dsh"',
   'printf "killed=%s\\n" "$n"',
 ].join('; ')
@@ -391,6 +391,42 @@ export function planPullActions({ remotePlugins, localPlugins }) {
     if (local.commit === remote.head) return { name: remote.name, remote, local, action: 'unchanged' }
     return { name: remote.name, remote, local, action: 'update' }
   })
+}
+
+/**
+ * Describe how this Web Host was launched, for the shell's SSH status bar.
+ * @param {string | null} origin - the listener origin, when it is known.
+ * @param {NodeJS.ProcessEnv} [environment] - environment to read.
+ */
+export function sessionSnapshot(origin, environment = process.env) {
+  const env = environment
+  const launchedThroughSsh = (typeof env.SSH_CONNECTION === 'string' && env.SSH_CONNECTION !== '')
+    || (typeof env.SSH_TTY === 'string' && env.SSH_TTY !== '')
+  const tmux = typeof env.TMUX === 'string' && env.TMUX !== ''
+  const systemd = typeof env.INVOCATION_ID === 'string' && env.INVOCATION_ID !== ''
+  const persistent = tmux || systemd || process.ppid === 1
+  const profile = typeof env.DSH_PROFILE === 'string' && env.DSH_PROFILE !== '' ? env.DSH_PROFILE : 'web'
+  let port = ''
+  try {
+    port = origin === null || origin === undefined ? '' : new URL(origin).port
+  } catch {
+    port = ''
+  }
+  const command = `tmux new -d -s dsh-web 'dsh --profile ${profile} --no-open${port === '' ? '' : ` --port ${port}`}'`
+  return {
+    launchedThroughSsh,
+    persistent,
+    tmux,
+    systemd,
+    pid: process.pid,
+    ppid: process.ppid,
+    port,
+    origin: origin ?? null,
+    hostname: hostname(),
+    startedAt: Date.now() - Math.round(process.uptime() * 1000),
+    profile,
+    detachCommand: command,
+  }
 }
 
 /**
@@ -1581,7 +1617,7 @@ export function createEngine(options = {}) {
       }),
       saved,
       favorites: state.favorites,
-      capabilities: ['installDetection', 'killAll', 'favorites', 'syncGit', 'syncInstall'],
+      capabilities: ['installDetection', 'killAll', 'favorites', 'syncGit', 'syncInstall', 'sessionStatus'],
       sshConfig: { path: config.path, ...(config.error === undefined ? {} : { error: config.error }) },
     }
   }
@@ -2163,6 +2199,7 @@ export function createEngine(options = {}) {
       throw new Error(`SSH to ${host} failed: ${tail(result.stderr || result.stdout, 600)}`)
     }
     const killed = Number(/killed=(\d+)/.exec(result.stdout)?.[1] ?? 0)
+    const pids = [...String(result.stdout).matchAll(/^PID (\d+)$/gmu)].map((match) => Number(match[1]))
     const session = sessions.get(host)
     if (session !== undefined) {
       session.state = 'stopped'
@@ -2172,7 +2209,7 @@ export function createEngine(options = {}) {
       await Promise.all(children.map((child) => stopChild(child)))
       sessions.delete(host)
     }
-    return { host, killed }
+    return { host, killed, pids }
   }
 
   /**
@@ -2386,6 +2423,16 @@ export function apply(ctx) {
           case 'hosts':
             write(200, { ok: true, ...(await engine.hosts()) })
             return
+          case 'session': {
+            let origin = null
+            try {
+              origin = ctx.webServer.getOrigin()
+            } catch {
+              origin = null
+            }
+            write(200, { ok: true, session: sessionSnapshot(origin) })
+            return
+          }
           case 'check':
             write(200, { ok: true, report: await engine.check(String(body.host ?? '')) })
             return

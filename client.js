@@ -105,11 +105,15 @@ window.__ModuleLoader__.load({
       killAllConfirm: 'Stop all',
       stoppingAll: 'Stopping…',
       noticeAttached: 'Attached to the running session.',
+      noticeSessionsLoaded: 'Sessions loaded.',
+      sessionsCreateHint: 'New session (starts ephemeral)',
       noticeKilled: 'Stopped {count} DSH process(es) on that machine.',
       noticeKilledPids: 'Stopped {count} DSH process(es) on that machine (pids {pids}).',
       sessionEphemeral: 'ephemeral session',
       sessionDetach: 'detach',
       sessionDetachConfirm: 'Detach? The server restarts in place and any running turn ends.',
+      sessionMakePersistent: 'make persistent',
+      sessionPersistentMessage: 'persistent session — keeps running after you close dsh',
       sessionsTitle: 'Sessions on {host}',
       sessionsRefresh: 'refresh',
       sessionsEmpty: 'No running sessions on that machine.',
@@ -282,11 +286,15 @@ window.__ModuleLoader__.load({
       killAllConfirm: '全部终止',
       stoppingAll: '终止中…',
       noticeAttached: '已附加到运行中的会话。',
+      noticeSessionsLoaded: '已读取会话列表。',
+      sessionsCreateHint: '新会话（初始为临时）',
       noticeKilled: '已在那台机器上终止 {count} 个 DSH 进程。',
       noticeKilledPids: '已在那台机器上终止 {count} 个 DSH 进程（pid：{pids}）。',
       sessionEphemeral: '临时会话',
       sessionDetach: '分离',
       sessionDetachConfirm: '分离？服务器会原地重启，正在运行的回合会结束。',
+      sessionMakePersistent: '设为持久',
+      sessionPersistentMessage: '持久会话——关闭 dsh 后仍会继续运行',
       sessionsTitle: '{host} 上的会话',
       sessionsRefresh: '刷新',
       sessionsEmpty: '那台机器上没有运行中的会话。',
@@ -1239,7 +1247,27 @@ window.__ModuleLoader__.load({
         }
       }
 
-      const connectHost = (host) => {
+      /** Connect means: open the host, list what is running there. Never creates. */
+      const connectHost = (host) => runHostAction(host, 'connect', async () => {
+        const listed = await post('sessions', { host })
+        setSessionLists((previous) => ({
+          ...previous,
+          [host]: {
+            loading: false,
+            error: '',
+            sessions: Array.isArray(listed.sessions) ? listed.sessions : [],
+            attached: Array.isArray(listed.attached) ? listed.attached : [],
+          },
+        }))
+        setSessionSelection((previous) => ({ ...previous, [host]: [] }))
+        setExpanded((previous) => (previous[host] === true ? previous : { ...previous, [host]: true }))
+        setHostNotice(host, t('noticeSessionsLoaded'))
+        void refresh()
+        void checkHost(host)
+      })
+
+      /** Create one new session on the host; it starts ephemeral. */
+      const createSession = (host) => {
         let tab = null
         if (mountedRef.current) {
           try {
@@ -1249,30 +1277,8 @@ window.__ModuleLoader__.load({
           }
         }
         return runHostAction(host, 'connect', async () => {
-          let session = null
-          let attached = false
-          try {
-            const listed = await post('sessions', { host })
-            const persistent = Array.isArray(listed.sessions)
-              ? listed.sessions.find((entry) => entry.persistent === true)
-              : undefined
-            if (persistent !== undefined) {
-              const attachedData = await post('attachSession', { host, pid: Number(persistent.pid) })
-              attached = true
-              session = normalizeSession({
-                state: 'connected',
-                url: String(attachedData.url ?? ''),
-                localPort: attachedData.localPort,
-                remotePort: attachedData.remotePort,
-              }, host)
-            }
-          } catch {
-            session = null
-          }
-          if (session === null) {
-            const data = await post('connect', { host })
-            session = normalizeSession(data && data.session, host)
-          }
+          const data = await post('connect', { host })
+          const session = normalizeSession(data && data.session, host)
           if (session === null) throw new Error(t('unknownError'))
           setSessions((previous) => ({ ...previous, [host]: session }))
           setExpanded((previous) => (previous[host] === true ? previous : { ...previous, [host]: true }))
@@ -1296,10 +1302,9 @@ window.__ModuleLoader__.load({
               }
             }
           }
-          setHostNotice(host, attached
-            ? t('noticeAttached')
-            : opened == null && session.url !== '' ? t('noticeConnectedManual') : t('noticeConnected'))
+          setHostNotice(host, opened == null && session.url !== '' ? t('noticeConnectedManual') : t('noticeConnected'))
           void checkHost(host)
+          void loadSessions(host, { silent: true })
         })
       }
 
@@ -1648,6 +1653,13 @@ window.__ModuleLoader__.load({
           h('div', { style: styles.syncHeader },
             h('span', { style: styles.syncTitle }, t('sessionsTitle', { host: row.host })),
             h('span', { style: styles.spacer }),
+            h('button', {
+              type: 'button',
+              style: styles.button,
+              title: t('sessionsCreateHint'),
+              disabled: busy,
+              onClick: () => { void createSession(row.host) },
+            }, '+'),
             h('button', {
               type: 'button',
               style: styles.quiet,
@@ -2332,13 +2344,13 @@ window.__ModuleLoader__.load({
      */
     /** Bottom-left shell bar that reports an SSH-launched, ephemeral Host. */
     /** Footer row between the SSH/git actions and the account row. */
+    /** Footer row between the SSH/git actions and the account row. */
     function makeFooterSession() {
       return function SessionFooter(props) {
         const t = typeof props?.t === 'function' ? props.t : (key) => key
         const wide = props?.wide !== false
         const [session, setSession] = React.useState(null)
-        const [confirming, setConfirming] = React.useState(false)
-        const [detaching, setDetaching] = React.useState(false)
+        const [busy, setBusy] = React.useState(false)
         const [error, setError] = React.useState('')
         React.useEffect(() => {
           let live = true
@@ -2362,17 +2374,17 @@ window.__ModuleLoader__.load({
             }
           }
           void load()
-          const timer = window.setInterval(() => { void load() }, detaching ? 2_000 : 60_000)
+          const timer = window.setInterval(() => { void load() }, busy ? 2_000 : 60_000)
           return () => {
             live = false
             window.clearInterval(timer)
           }
-        }, [detaching])
+        }, [busy])
         if (!wide || session === null || session.launchedThroughSsh !== true) return null
         const persistent = session.persistent === true
-        const detachNow = async () => {
+        const makePersistent = async () => {
           setError('')
-          setDetaching(true)
+          setBusy(true)
           try {
             const response = await fetch('/remote-dsh/api/detach', {
               method: 'POST',
@@ -2383,44 +2395,23 @@ window.__ModuleLoader__.load({
             if (response.ok !== true || data === null || data.ok !== true) {
               throw new Error(String(data?.error ?? `HTTP ${String(response.status)}`))
             }
-            setConfirming(false)
             window.setTimeout(() => { window.location.replace('/') }, 6_000)
           } catch (caught) {
-            setDetaching(false)
+            setBusy(false)
             setError(t('sessionDetachError', { error: String(caught?.message ?? caught) }))
           }
         }
         return h('div', { style: styles.footerSession },
           persistent
-            ? h(React.Fragment, null,
-              h('span', { style: styles.footerSessionText }, t('sessionDetachedMessage')),
+            ? h('span', { style: styles.footerSessionText }, t('sessionPersistentMessage'))
+            : h(React.Fragment, null,
+              h('span', { style: styles.footerSessionText }, t('sessionEphemeral')),
               h('button', {
                 type: 'button',
                 style: styles.sessionAction,
-                onClick: () => { window.location.replace('/') },
-              }, t('sessionReattach')))
-            : detaching
-              ? h('span', { style: styles.footerSessionText }, t('sessionDetaching'))
-              : confirming
-                ? h(React.Fragment, null,
-                  h('span', { style: styles.footerSessionText }, t('sessionDetachConfirm')),
-                  h('button', {
-                    type: 'button',
-                    style: styles.sessionAction,
-                    onClick: () => { void detachNow() },
-                  }, t('sessionDetachNow')),
-                  h('button', {
-                    type: 'button',
-                    style: styles.sessionAction,
-                    onClick: () => { setConfirming(false) },
-                  }, t('cancel')))
-                : h(React.Fragment, null,
-                  h('span', { style: styles.footerSessionText }, t('sessionEphemeral')),
-                  h('button', {
-                    type: 'button',
-                    style: styles.sessionAction,
-                    onClick: () => { setConfirming(true) },
-                  }, t('sessionDetach'))),
+                disabled: busy,
+                onClick: () => { void makePersistent() },
+              }, busy ? t('sessionDetaching') : t('sessionMakePersistent'))),
           error !== '' ? h('span', { style: styles.sessionError, role: 'alert' }, error) : null)
       }
     }

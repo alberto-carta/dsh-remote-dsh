@@ -1,0 +1,1953 @@
+/**
+ * remote-dsh — Client half.
+ *
+ * One settings page (`Settings → Remote DSH`). It lists the remote computers
+ * this machine can reach: the ones discovered in `~/.ssh/config` and the ones
+ * added here by hand. Clicking a row expands it to show this machine's DSH
+ * version, the remote one, whether SSH works, and the forwarded URL of a
+ * running session.
+ *
+ * All facts and actions come from the same-origin `/remote-dsh/api` endpoints,
+ * which enforce the browser trust fence and session cookie of the GUI. The page
+ * keeps only view state: which cards are open, the last check result per host,
+ * transient notices, and the form draft. Every refresh re-reads `hosts`, which
+ * is cheap because it never opens an SSH connection.
+ */
+window.__ModuleLoader__.load({
+  id: '@local/remote-dsh',
+  factory(require) {
+    const React = require('react')
+    const h = React.createElement
+    const NS = 'remote-dsh'
+    /** `hosts` is cheap (no SSH), so the list stays current on its own. */
+    const REFRESH_MS = 8_000
+    /** How long "Copied" stays on the copy button. */
+    const COPY_FEEDBACK_MS = 1_500
+    /** Font stack for version-ish and URL text; no color involved. */
+    const MONO_FONT = 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
+
+    const EN = {
+      title: 'Remote DSH',
+      launcherTitle: 'Remote DSH',
+      launcherHint: 'Open the list of remote computers from this conversation.',
+      close: 'Close',
+      stateVersion: '{state} · {version}',
+      panelLabel: '{host} details',
+      comparisonNoLocal: "This installation's DSH version cannot be read, so the versions cannot be compared. Restart dsh to make it readable.",
+      comparisonNotChecked: 'Run Check to compare the DSH versions.',
+      noticeConnectedManual: 'Connected. Press Open remote GUI to open it — the browser blocked the new tab.',
+      filterPlaceholder: 'Filter remote computers',
+      noMatches: 'No remote computer matches that filter.',
+      footerActionLabel: 'Remote DSH',
+      favoriteAdd: 'Add {host} to favorites',
+      syncTitle: 'Sync bundle',
+      syncLead: "Copy the homebrewed plugins and this profile's settings patch into a folder you can carry to another machine. Registry plugins are recorded in the manifest instead of being copied.",
+      syncDirLabel: 'Destination folder',
+      syncExport: 'Export bundle',
+      syncExporting: 'Exporting…',
+      syncDone: 'Exported to {dir}',
+      syncCounts: 'Copied {plugins} homebrewed plugin(s); {web} registry plugin(s) recorded.',
+      syncMissing: 'Not found at export time: {names}',
+      syncNote: 'Credentials, .env files, session logs, and storage are never exported.',
+      syncHomebrewed: 'Homebrewed plugins (copied)',
+      syncRegistry: 'Registry plugins (recorded only)',
+      syncRegistryNote: 'These are written to the manifest as name@version; install them on the target machine separately.',
+      syncSettingsToggle: 'Include the profile settings patch',
+      syncAll: 'All',
+      syncNone: 'None',
+      syncEmpty: 'Nothing in this group.',
+      syncNothing: 'Select at least one plugin or the settings patch.',
+      syncDirHint: 'Folder that receives the bundle; created if missing.',
+      syncLinkMissing: 'source folder missing',
+      favoriteRemove: 'Remove {host} from favorites',
+      factChannel: 'Installed via',
+      factPath: 'Install path',
+      channelNpm: 'npm global package',
+      channelPnpm: 'pnpm global package',
+      channelBrew: 'Homebrew cask',
+      channelApp: 'DeepSeek Harness app (DMG)',
+      channelUnknown: 'unrecognised installation',
+      channelMissing: 'not installed',
+      notInstalledHelp: 'DeepSeek Harness is not installed on this device. Install it on that machine before trying to connect.',
+      installHintsLabel: 'Install it on that machine with one of:',
+      updateHintFallback: 'This plugin cannot update that installation; update DSH on that machine manually.',
+      killAll: 'Stop all DSH on that machine',
+      killAllBody: 'This stops every dsh --profile web process on {host}, including sessions this plugin did not start. The DeepSeek Harness app itself keeps running.',
+      killAllConfirm: 'Stop all',
+      stoppingAll: 'Stopping…',
+      noticeKilled: 'Stopped {count} DSH process(es) on that machine.',
+      lead: 'The list below comes from your ~/.ssh/config, and you can add any other SSH destination here.',
+      hostsTitle: 'Remote computers',
+      hostLabel: 'SSH destination',
+      hostPlaceholder: 'ssh alias or user@host',
+      add: 'Add',
+      adding: 'Adding…',
+      refresh: 'Refresh',
+      refreshing: 'Refreshing…',
+      loading: 'Loading remote computers…',
+      retry: 'Retry',
+      configPath: 'SSH config: {path}',
+      defaultConfigPath: '~/.ssh/config',
+      configError: 'Could not read the SSH config: {error}',
+      loadError: 'Could not load remote computers: {error}',
+      emptyTitle: 'No remote computers yet',
+      emptyBody: 'Add a Host entry to {path}, or add an SSH destination above. It appears after the next Refresh.',
+      emptyExample: 'Host macstudio\n  HostName macstudio.local\n  User you',
+      needHost: 'Enter an SSH alias or user@host first.',
+      noticeRemembered: 'Added {host}.',
+      noticeForgotten: 'Removed {host} from the saved list.',
+      check: 'Check',
+      checking: 'Checking…',
+      connect: 'Connect',
+      connecting: 'Connecting…',
+      stop: 'Stop',
+      stopping: 'Stopping…',
+      openRemote: 'Open remote GUI',
+      copyUrl: 'Copy URL',
+      copied: 'Copied',
+      copyFailed: 'Could not copy the URL; select it and copy manually.',
+      urlHint: 'This address contains the remote launch token; anyone with it can open the session.',
+      factLocal: 'This machine',
+      factRemote: 'Remote',
+      factSsh: 'SSH',
+      factSource: 'Source',
+      sourceSshConfig: '~/.ssh/config',
+      sourceSaved: 'added here',
+      unknown: 'unknown',
+      notInstalled: 'DSH is not installed',
+      notInstalledShort: 'DSH missing',
+      notChecked: 'not checked',
+      sshReachable: 'reachable',
+      sshFailed: 'failed',
+      sshFailedDetail: 'SSH failed: {error}',
+      inSync: 'Both machines run DSH {version}.',
+      remoteOlder: 'The remote DSH ({remote}) is older than this installation ({local}); Connect updates the remote copy automatically.',
+      localOlder: 'The remote DSH ({remote}) is newer than this installation ({local}); update this machine to match.',
+      comparisonUnknown: 'The DSH versions have not been compared yet; run Check.',
+      updateRemote: 'Update remote',
+      installRemote: 'Install remote DSH',
+      updatingRemote: 'Updating remote…',
+      updateLocal: 'Update this machine',
+      updatingLocal: 'Updating this machine…',
+      confirmLocal: 'This replaces this DSH installation with the latest release. The running app keeps its current code until you restart dsh.',
+      confirmNow: 'Update now',
+      cancel: 'Cancel',
+      forget: 'Forget',
+      forgetting: 'Forgetting…',
+      noticeConnected: 'Connected. Opening the remote GUI in a new tab.',
+      noticeStopped: 'Session stopped.',
+      noticeRemote: 'Remote DSH {before} → {after}.',
+      noticeRemoteUnchanged: 'Remote DSH is already {after}.',
+      noticeLocal: 'This installation {before} → {after}. Restart dsh to use it.',
+      noticeLocalUnchanged: 'This installation is already {after}.',
+      sessionError: 'Session error: {error}',
+      errorLabel: 'Error',
+      unknownError: 'Unknown error',
+      sshUnavailableHint: 'SSH is not reachable, so Connect is unavailable; run Check after fixing SSH.',
+      connected: 'connected',
+      starting: 'starting',
+      failed: 'failed',
+      idle: 'idle',
+      ariaConnectHost: 'Connect to {host}',
+      ariaStopHost: 'Stop the session on {host}',
+      footer: 'SSH must work without a password prompt; the tunnel listens on this machine only.',
+    }
+
+    const ZH = {
+      title: '远程 DSH',
+      launcherTitle: '远程 DSH',
+      launcherHint: '在当前会话中打开远程计算机列表。',
+      close: '关闭',
+      stateVersion: '{state} · {version}',
+      panelLabel: '{host} 的详细信息',
+      comparisonNoLocal: '无法读取本机 DSH 版本，因此无法比较。重启 dsh 后即可读取。',
+      comparisonNotChecked: '点击“检查”以比较 DSH 版本。',
+      noticeConnectedManual: '已连接。请点击“打开远程界面”；浏览器拦截了新标签页。',
+      filterPlaceholder: '筛选远程计算机',
+      noMatches: '没有匹配的远程计算机。',
+      footerActionLabel: '远程 DSH',
+      favoriteAdd: '将 {host} 加入收藏',
+      syncTitle: '同步包',
+      syncLead: '把自制插件和本配置文件的设置补丁复制到一个可带到其他机器的文件夹。来自插件市场的插件只记录在清单中，不复制。',
+      syncDirLabel: '目标文件夹',
+      syncExport: '导出同步包',
+      syncExporting: '导出中…',
+      syncDone: '已导出到 {dir}',
+      syncCounts: '已复制 {plugins} 个自制插件；记录 {web} 个市场插件。',
+      syncMissing: '导出时未找到：{names}',
+      syncNote: '凭据、.env 文件、会话日志和存储不会被导出。',
+      syncHomebrewed: '自制插件（会复制）',
+      syncRegistry: '市场插件（仅记录）',
+      syncRegistryNote: '这些只以 name@version 写入清单；请在目标机器上单独安装。',
+      syncSettingsToggle: '包含配置设置补丁',
+      syncAll: '全选',
+      syncNone: '全不选',
+      syncEmpty: '此分组为空。',
+      syncNothing: '请至少选择一个插件或设置补丁。',
+      syncDirHint: '接收同步包的文件夹；不存在时会创建。',
+      syncLinkMissing: '源文件夹缺失',
+      favoriteRemove: '将 {host} 移出收藏',
+      factChannel: '安装方式',
+      factPath: '安装路径',
+      channelNpm: 'npm 全局包',
+      channelPnpm: 'pnpm 全局包',
+      channelBrew: 'Homebrew cask',
+      channelApp: 'DeepSeek Harness 应用（DMG）',
+      channelUnknown: '无法识别的安装',
+      channelMissing: '未安装',
+      notInstalledHelp: '该设备上未安装 DeepSeek Harness。请先在那台机器上安装，再尝试连接。',
+      installHintsLabel: '可在那台机器上使用以下方式安装：',
+      updateHintFallback: '本插件无法更新该安装；请在那台机器上手动更新 DSH。',
+      killAll: '终止该机器上的所有 DSH',
+      killAllBody: '这会终止 {host} 上所有 dsh --profile web 进程，包括不是本插件启动的会话。DeepSeek Harness 应用本身会继续运行。',
+      killAllConfirm: '全部终止',
+      stoppingAll: '终止中…',
+      noticeKilled: '已在那台机器上终止 {count} 个 DSH 进程。',
+      lead: '下面的列表来自你的 ~/.ssh/config，也可以在这里添加其他 SSH 目标。',
+      hostsTitle: '远程计算机',
+      hostLabel: 'SSH 目标',
+      hostPlaceholder: 'SSH 别名或 user@host',
+      add: '添加',
+      adding: '添加中…',
+      refresh: '刷新',
+      refreshing: '刷新中…',
+      loading: '正在加载远程计算机…',
+      retry: '重试',
+      configPath: 'SSH 配置：{path}',
+      defaultConfigPath: '~/.ssh/config',
+      configError: '无法读取 SSH 配置：{error}',
+      loadError: '无法加载远程计算机：{error}',
+      emptyTitle: '还没有远程计算机',
+      emptyBody: '在 {path} 中添加一个 Host 条目，或在上方添加 SSH 目标。下一次刷新后就会出现。',
+      emptyExample: 'Host macstudio\n  HostName macstudio.local\n  User you',
+      needHost: '请先输入 SSH 别名或 user@host。',
+      noticeRemembered: '已添加 {host}。',
+      noticeForgotten: '已从保存列表中移除 {host}。',
+      check: '检查',
+      checking: '检查中…',
+      connect: '连接',
+      connecting: '连接中…',
+      stop: '停止',
+      stopping: '停止中…',
+      openRemote: '打开远程界面',
+      copyUrl: '复制地址',
+      copied: '已复制',
+      copyFailed: '无法复制地址；请手动选择并复制。',
+      urlHint: '此地址包含远程启动令牌；任何拿到它的人都能打开该会话。',
+      factLocal: '本机',
+      factRemote: '远程',
+      factSsh: 'SSH',
+      factSource: '来源',
+      sourceSshConfig: '~/.ssh/config',
+      sourceSaved: '在此添加',
+      unknown: '未知',
+      notInstalled: '未安装 DSH',
+      notInstalledShort: '未安装 DSH',
+      notChecked: '未检查',
+      sshReachable: '可连接',
+      sshFailed: '失败',
+      sshFailedDetail: 'SSH 失败：{error}',
+      inSync: '两台机器都运行 DSH {version}。',
+      remoteOlder: '远端 DSH（{remote}）比本机（{local}）旧；点击“连接”会自动更新远端。',
+      localOlder: '远端 DSH（{remote}）比本机（{local}）新；请更新本机以保持一致。',
+      comparisonUnknown: '尚未比较 DSH 版本；请点击“检查”。',
+      updateRemote: '更新远端',
+      installRemote: '在远端安装 DSH',
+      updatingRemote: '正在更新远端…',
+      updateLocal: '更新本机',
+      updatingLocal: '正在更新本机…',
+      confirmLocal: '这会把本机的 DSH 替换为最新版本。正在运行的应用在重启 dsh 之前仍使用当前代码。',
+      confirmNow: '立即更新',
+      cancel: '取消',
+      forget: '移除',
+      forgetting: '移除中…',
+      noticeConnected: '已连接，正在新标签页中打开远程界面。',
+      noticeStopped: '会话已停止。',
+      noticeRemote: '远端 DSH {before} → {after}。',
+      noticeRemoteUnchanged: '远端 DSH 已经是 {after}。',
+      noticeLocal: '本机 {before} → {after}。重启 dsh 后生效。',
+      noticeLocalUnchanged: '本机已经是 {after}。',
+      sessionError: '会话错误：{error}',
+      errorLabel: '错误',
+      unknownError: '未知错误',
+      sshUnavailableHint: 'SSH 不可连接，因此暂时无法连接；修复 SSH 后请重新检查。',
+      connected: '已连接',
+      starting: '启动中',
+      failed: '失败',
+      idle: '空闲',
+      ariaConnectHost: '连接到 {host}',
+      ariaStopHost: '停止 {host} 上的会话',
+      footer: 'SSH 必须无需输入密码即可工作；隧道只监听本机。',
+    }
+
+    // Theme tokens only: colors never leave the host palette.
+    const styles = {
+      page: {
+        display: 'flex', flexDirection: 'column', gap: '18px', maxWidth: '720px',
+        padding: '4px 0 32px', fontSize: '13px', lineHeight: '20px',
+        color: 'var(--dsw-alias-label-primary)',
+      },
+      header: { display: 'flex', flexDirection: 'column', gap: '6px' },
+      title: { margin: 0, fontSize: '15px', lineHeight: '22px', fontWeight: 600, color: 'var(--dsw-alias-label-primary)' },
+      lead: { margin: 0, fontSize: '13px', lineHeight: '20px', color: 'var(--dsw-alias-label-secondary)' },
+      addBlock: { display: 'flex', flexDirection: 'column', gap: '6px' },
+      label: { fontSize: '12px', lineHeight: '18px', color: 'var(--dsw-alias-label-secondary)' },
+      addRow: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' },
+      input: {
+        flex: '1 1 200px', minWidth: 0, boxSizing: 'border-box', font: 'inherit',
+        fontSize: '13px', lineHeight: '20px', padding: '7px 10px', borderRadius: '8px',
+        border: '1px solid var(--dsw-alias-border-l1)', background: 'var(--dsw-alias-bg-base)',
+        color: 'var(--dsw-alias-label-primary)',
+      },
+      button: {
+        font: 'inherit', fontSize: '13px', lineHeight: '20px', padding: '7px 12px',
+        borderRadius: '8px', cursor: 'pointer', whiteSpace: 'nowrap',
+        color: 'var(--dsw-alias-label-primary)', background: 'transparent',
+        border: '1px solid var(--dsw-alias-border-l1)',
+      },
+      primary: {
+        font: 'inherit', fontSize: '13px', lineHeight: '20px', padding: '7px 12px',
+        borderRadius: '8px', cursor: 'pointer', whiteSpace: 'nowrap', fontWeight: 500,
+        color: 'var(--dsw-alias-bg-base)', background: 'var(--dsw-alias-brand-primary)',
+        border: '1px solid var(--dsw-alias-brand-primary)',
+      },
+      quiet: {
+        font: 'inherit', fontSize: '12px', lineHeight: '18px', padding: '4px 9px',
+        borderRadius: '7px', cursor: 'pointer', color: 'var(--dsw-alias-label-secondary)',
+        background: 'transparent', border: '1px solid var(--dsw-alias-border-l1)',
+        whiteSpace: 'nowrap',
+      },
+      footerGlyph: {
+        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+        fontSize: '10px', fontWeight: 700, letterSpacing: '0.6px', lineHeight: '14px',
+      },
+      star: {
+        flex: '0 0 auto', display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+        width: '24px', height: '24px', padding: 0, borderRadius: '6px', cursor: 'pointer',
+        border: '1px solid transparent', background: 'transparent',
+        color: 'var(--dsw-alias-label-secondary)', font: 'inherit', fontSize: '14px', lineHeight: '16px',
+      },
+      starActive: {
+        flex: '0 0 auto', display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+        width: '24px', height: '24px', padding: 0, borderRadius: '6px', cursor: 'pointer',
+        border: '1px solid transparent', background: 'transparent',
+        color: 'var(--dsw-alias-state-warn-primary)', font: 'inherit', fontSize: '14px', lineHeight: '16px',
+      },
+      compact: {
+        flex: '0 0 auto', font: 'inherit', fontSize: '12px', lineHeight: '18px',
+        padding: '5px 11px', borderRadius: '8px', cursor: 'pointer', whiteSpace: 'nowrap',
+        color: 'var(--dsw-alias-label-primary)', background: 'transparent',
+        border: '1px solid var(--dsw-alias-border-l1)',
+      },
+      link: {
+        font: 'inherit', fontSize: '13px', lineHeight: '20px', padding: '7px 12px',
+        borderRadius: '8px', cursor: 'pointer', whiteSpace: 'nowrap',
+        color: 'var(--dsw-alias-label-primary)', background: 'transparent',
+        border: '1px solid var(--dsw-alias-border-l1)', textDecoration: 'none',
+        display: 'inline-flex', alignItems: 'center',
+      },
+      meta: { margin: 0, fontSize: '12px', lineHeight: '18px', color: 'var(--dsw-alias-label-secondary)', wordBreak: 'break-all' },
+      sectionHead: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' },
+      sectionTitle: { margin: 0, fontSize: '13px', lineHeight: '20px', fontWeight: 600, color: 'var(--dsw-alias-label-primary)' },
+      list: { display: 'flex', flexDirection: 'column', gap: '8px' },
+      card: {
+        border: '1px solid var(--dsw-alias-settings-card-stroke)',
+        borderRadius: 'var(--dsw-radius-xl)',
+        background: 'var(--dsw-alias-settings-card-fill)',
+      },
+      filterRow: { display: 'flex', alignItems: 'center', gap: '8px' },
+      cardHead: { display: 'flex', alignItems: 'center', gap: '8px', padding: '4px' },
+      toggle: {
+        flex: '1 1 auto', minWidth: 0, display: 'flex', alignItems: 'center', gap: '8px',
+        padding: '7px 6px', background: 'transparent', border: 'none', borderRadius: '8px',
+        cursor: 'pointer', font: 'inherit', fontSize: '13px', lineHeight: '20px',
+        color: 'var(--dsw-alias-label-primary)', textAlign: 'left',
+      },
+      chevron: {
+        flex: '0 0 auto', display: 'inline-block', width: '14px', textAlign: 'center',
+        color: 'var(--dsw-alias-label-secondary)', transition: 'transform 140ms ease',
+        userSelect: 'none',
+      },
+      dot: { flex: '0 0 auto', width: '7px', height: '7px', borderRadius: '50%' },
+      hostName: {
+        flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis',
+        whiteSpace: 'nowrap', fontWeight: 600,
+      },
+      versionLabel: {
+        flex: '0 0 auto', fontSize: '12px', lineHeight: '18px',
+        color: 'var(--dsw-alias-label-secondary)', fontVariantNumeric: 'tabular-nums',
+      },
+      panel: {
+        display: 'flex', flexDirection: 'column', gap: '12px', padding: '6px 14px 14px',
+        borderTop: '1px solid var(--dsw-alias-border-l1)',
+      },
+      facts: {
+        margin: 0, display: 'grid', gridTemplateColumns: 'minmax(88px, max-content) 1fr',
+        gap: '4px 12px', fontSize: '13px', lineHeight: '20px',
+      },
+      factName: { margin: 0, color: 'var(--dsw-alias-label-secondary)' },
+      factValue: { margin: 0, color: 'var(--dsw-alias-label-primary)', wordBreak: 'break-word' },
+      statusLine: { display: 'flex', alignItems: 'flex-start', gap: '8px', margin: 0, fontSize: '13px', lineHeight: '20px' },
+      urlBox: {
+        display: 'flex', flexDirection: 'column', gap: '8px', padding: '10px 12px',
+        borderRadius: '8px', border: '1px solid var(--dsw-alias-border-l1)',
+        background: 'var(--dsw-alias-bg-base)',
+      },
+      url: {
+        margin: 0, fontFamily: MONO_FONT, fontSize: '12px', lineHeight: '18px',
+        wordBreak: 'break-all', color: 'var(--dsw-alias-label-primary)', userSelect: 'text',
+      },
+      actions: { display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' },
+      spacer: { flex: '1 1 auto' },
+      alert: {
+        margin: 0, fontSize: '12px', lineHeight: '18px',
+        color: 'var(--dsw-alias-state-error-primary)', whiteSpace: 'pre-wrap',
+      },
+      notice: {
+        margin: 0, fontSize: '12px', lineHeight: '18px',
+        color: 'var(--dsw-alias-state-success-primary)', whiteSpace: 'pre-wrap',
+      },
+      confirm: {
+        display: 'flex', flexDirection: 'column', gap: '8px', padding: '10px 12px',
+        borderRadius: '8px', border: '1px solid var(--dsw-alias-border-l2)',
+        background: 'var(--dsw-alias-bg-layer-2)',
+      },
+      confirmText: { margin: 0, fontSize: '12px', lineHeight: '18px', color: 'var(--dsw-alias-label-primary)' },
+      syncGroup: { display: 'flex', flexDirection: 'column', gap: '4px' },
+      syncGroupHead: { display: 'flex', alignItems: 'center', gap: '8px' },
+      syncGroupTitle: {
+        flex: '1 1 auto', fontSize: '12px', lineHeight: '18px', fontWeight: 600,
+        color: 'var(--dsw-alias-label-primary)',
+      },
+      checkRow: {
+        display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px', lineHeight: '18px',
+        padding: '2px 0', cursor: 'pointer', color: 'var(--dsw-alias-label-primary)',
+      },
+      checkLabel: { flex: '0 0 auto', fontWeight: 500 },
+      checkMeta: {
+        flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis',
+        whiteSpace: 'nowrap', color: 'var(--dsw-alias-label-secondary)',
+      },
+      syncBox: {
+        display: 'flex', flexDirection: 'column', gap: '10px', padding: '14px', marginTop: '4px',
+        borderRadius: 'var(--dsw-radius-xl)', border: '1px dashed var(--dsw-alias-border-l1)',
+      },
+      hintBox: {
+        display: 'flex', flexDirection: 'column', gap: '4px', padding: '10px 12px', borderRadius: '8px',
+        border: '1px solid var(--dsw-alias-border-l1)', background: 'var(--dsw-alias-bg-base)',
+      },
+      hintCode: {
+        margin: 0, fontFamily: MONO_FONT, fontSize: '12px', lineHeight: '18px',
+        color: 'var(--dsw-alias-label-primary)', wordBreak: 'break-all', userSelect: 'text',
+      },
+      hintText: { margin: 0, fontSize: '12px', lineHeight: '18px', color: 'var(--dsw-alias-label-secondary)' },
+      danger: {
+        font: 'inherit', fontSize: '13px', lineHeight: '20px', padding: '7px 12px', borderRadius: '8px',
+        cursor: 'pointer', whiteSpace: 'nowrap', fontWeight: 500,
+        color: 'var(--dsw-alias-bg-base)', background: 'var(--dsw-alias-state-error-primary)',
+        border: '1px solid var(--dsw-alias-state-error-primary)',
+      },
+      quietDanger: {
+        font: 'inherit', fontSize: '12px', lineHeight: '18px', padding: '3px 8px', borderRadius: '6px',
+        cursor: 'pointer', color: 'var(--dsw-alias-state-error-primary)', background: 'transparent',
+        border: '1px solid var(--dsw-alias-border-l1)',
+      },
+      empty: {
+        display: 'flex', flexDirection: 'column', gap: '10px', padding: '16px',
+        borderRadius: '12px', border: '1px dashed var(--dsw-alias-border-l1)',
+        background: 'var(--dsw-alias-bg-layer-1)',
+      },
+      emptyTitle: { margin: 0, fontSize: '13px', lineHeight: '20px', fontWeight: 600, color: 'var(--dsw-alias-label-primary)' },
+      code: {
+        margin: 0, padding: '8px 10px', borderRadius: '8px',
+        border: '1px solid var(--dsw-alias-border-l1)', background: 'var(--dsw-alias-bg-base)',
+        fontFamily: MONO_FONT, fontSize: '12px', lineHeight: '18px',
+        color: 'var(--dsw-alias-label-primary)', whiteSpace: 'pre-wrap', userSelect: 'text',
+      },
+      footer: { margin: 0, fontSize: '12px', lineHeight: '18px', color: 'var(--dsw-alias-label-secondary)' },
+      chip: {
+        font: 'inherit', fontSize: '12px', lineHeight: '18px', padding: '3px 9px', borderRadius: '999px',
+        cursor: 'pointer', whiteSpace: 'nowrap', color: 'var(--dsw-alias-label-secondary)',
+        border: '1px solid var(--dsw-alias-border-l1)', background: 'var(--dsw-alias-bg-layer-1)',
+      },
+      backdrop: {
+        position: 'fixed', inset: 0, zIndex: 60, display: 'flex', alignItems: 'center',
+        justifyContent: 'center', padding: '16px',
+        background: 'var(--dsw-alias-bg-mask-1)', backdropFilter: 'var(--dsw-mask-blur)',
+      },
+      dialog: {
+        display: 'flex', flexDirection: 'column', width: 'min(760px, 100%)',
+        maxHeight: 'min(720px, 88vh)', borderRadius: '14px', overflow: 'hidden', outline: 'none',
+        border: '1px solid var(--dsw-alias-border-l1)', background: 'var(--dsw-alias-bg-overlay)',
+      },
+      dialogHead: { display: 'flex', justifyContent: 'flex-end', padding: '6px 8px 0', flex: '0 0 auto' },
+      dialogClose: {
+        font: 'inherit', fontSize: '13px', lineHeight: '20px', padding: '2px 8px', borderRadius: '6px',
+        cursor: 'pointer', color: 'var(--dsw-alias-label-secondary)', background: 'transparent',
+        border: '1px solid transparent',
+      },
+      dialogBody: { overflow: 'auto', padding: '0 18px 4px', flex: '1 1 auto' },
+    }
+
+    /** One request against the Host API; throws the Host's own message. */
+    async function post(action, payload) {
+      const base = typeof document !== 'undefined' && typeof document.baseURI === 'string' && document.baseURI !== ''
+        ? document.baseURI
+        : 'http://127.0.0.1/'
+      const response = await fetch(new URL(`remote-dsh/api/${action}`, base), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload === undefined ? {} : payload),
+      })
+      const data = await response.json().catch(() => ({ ok: false, error: `HTTP ${response.status}` }))
+      if (response.ok !== true || data === null || typeof data !== 'object' || data.ok !== true) {
+        const message = data !== null && typeof data === 'object' && typeof data.error === 'string' && data.error.trim() !== ''
+          ? data.error
+          : `HTTP ${response.status}`
+        throw new Error(message)
+      }
+      return data
+    }
+
+    /** Readable text from a thrown value; never throws itself. */
+    function errorMessage(error) {
+      if (error !== null && typeof error === 'object' && typeof error.message === 'string') return error.message
+      if (typeof error === 'string') return error
+      return ''
+    }
+
+    /** First non-blank string among the candidates. */
+    function firstText() {
+      for (let index = 0; index < arguments.length; index += 1) {
+        const value = arguments[index]
+        if (typeof value === 'string' && value.trim() !== '') return value
+      }
+      return ''
+    }
+
+    /** Theme color for one session state. */
+    function stateColor(state) {
+      if (state === 'connected') return 'var(--dsw-alias-state-success-primary)'
+      if (state === 'failed') return 'var(--dsw-alias-state-error-primary)'
+      if (state === 'starting') return 'var(--dsw-alias-state-warn-primary)'
+      return 'var(--dsw-alias-state-idle-primary)'
+    }
+
+    /** Theme color for one comparison tone. */
+    function toneColor(tone) {
+      if (tone === 'success') return 'var(--dsw-alias-state-success-primary)'
+      if (tone === 'warn') return 'var(--dsw-alias-state-warn-primary)'
+      if (tone === 'error') return 'var(--dsw-alias-state-error-primary)'
+      return 'var(--dsw-alias-state-idle-primary)'
+    }
+
+    /** Localized sentence for a session state, keeping every key literal. */
+    function stateLabel(t, state) {
+      if (state === 'connected') return t('connected')
+      if (state === 'starting') return t('starting')
+      if (state === 'failed') return t('failed')
+      return t('idle')
+    }
+
+    /** Recognised install channel, or an empty string. */
+    function channelOf(value) {
+      return ['npm', 'pnpm', 'brew', 'app', 'unknown', 'missing'].includes(value) ? value : ''
+    }
+
+    /** A list of non-blank strings from an untrusted value. */
+    function stringList(value) {
+      return Array.isArray(value) ? value.filter((item) => typeof item === 'string' && item.trim() !== '') : []
+    }
+
+    /** Localized label for one install channel. */
+    function channelLabel(t, channel) {
+      if (channel === 'npm') return t('channelNpm')
+      if (channel === 'pnpm') return t('channelPnpm')
+      if (channel === 'brew') return t('channelBrew')
+      if (channel === 'app') return t('channelApp')
+      if (channel === 'missing') return t('channelMissing')
+      return t('channelUnknown')
+    }
+
+    /** Stable DOM id fragment for one host. */
+    function hostSlug(host) {
+      const slug = String(host).replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '')
+      return slug === '' ? 'host' : slug.slice(0, 80)
+    }
+
+    /** Normalize one HostRow; null when it has no usable host name. */
+    function normalizeRow(raw) {
+      if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null
+      const host = firstText(raw.host)
+      if (host === '') return null
+      return {
+        host,
+        source: raw.source === 'saved' ? 'saved' : 'ssh-config',
+        favorite: raw.favorite === true,
+        state: ['idle', 'starting', 'connected', 'failed'].includes(raw.state) ? raw.state : 'idle',
+        comparison: ['same', 'local-older', 'local-newer', 'unknown'].includes(raw.comparison) ? raw.comparison : 'unknown',
+        localVersion: firstText(raw.localVersion) || null,
+        remoteVersion: firstText(raw.remoteVersion) || null,
+        localReason: firstText(raw.localReason),
+        sshOk: typeof raw.sshOk === 'boolean' ? raw.sshOk : undefined,
+        remoteInstalled: typeof raw.remoteInstalled === 'boolean' ? raw.remoteInstalled : undefined,
+        channel: channelOf(raw.channel),
+        canUpdate: typeof raw.canUpdate === 'boolean' ? raw.canUpdate : undefined,
+        updateHint: firstText(raw.updateHint),
+        installHints: stringList(raw.installHints),
+        installPath: firstText(raw.installPath),
+        url: firstText(raw.url),
+        error: firstText(raw.error),
+        checkedAt: typeof raw.checkedAt === 'number' && Number.isFinite(raw.checkedAt) ? raw.checkedAt : undefined,
+      }
+    }
+
+    /** Normalize the whole `hosts` response, tolerating a malformed payload. */
+    function normalizeHosts(data) {
+      const rows = []
+      const seen = new Set()
+      const rawRows = data !== null && typeof data === 'object' && Array.isArray(data.hosts) ? data.hosts : []
+      for (const raw of rawRows) {
+        const row = normalizeRow(raw)
+        if (row === null || seen.has(row.host)) continue
+        seen.add(row.host)
+        rows.push(row)
+      }
+      const saved = []
+      const rawSaved = data !== null && typeof data === 'object' && Array.isArray(data.saved) ? data.saved : []
+      for (const value of rawSaved) {
+        if (typeof value === 'string' && value.trim() !== '' && !saved.includes(value)) saved.push(value)
+      }
+      const rawConfig = data !== null && typeof data === 'object' && data.sshConfig !== null && typeof data.sshConfig === 'object'
+        ? data.sshConfig
+        : {}
+      const capabilities = Array.isArray(data !== null && typeof data === 'object' ? data.capabilities : undefined)
+        ? data.capabilities.filter((value) => typeof value === 'string')
+        : []
+      const favorites = []
+      const rawFavorites = data !== null && typeof data === 'object' && Array.isArray(data.favorites) ? data.favorites : []
+      for (const value of rawFavorites) {
+        if (typeof value === 'string' && value.trim() !== '' && !favorites.includes(value)) favorites.push(value)
+      }
+      return {
+        rows,
+        saved,
+        capabilities,
+        favorites,
+        sshConfig: { path: firstText(rawConfig.path), error: firstText(rawConfig.error) },
+      }
+    }
+
+    /** Normalize one `check` report; null when the Host returned nothing usable. */
+    function normalizeReport(raw, fallbackHost) {
+      if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null
+      const host = firstText(raw.host, fallbackHost)
+      if (host === '') return null
+      return {
+        host,
+        sshOk: raw.sshOk === true,
+        sshError: firstText(raw.sshError),
+        remoteInstalled: raw.remoteInstalled === true,
+        remoteVersion: firstText(raw.remoteVersion) || null,
+        localVersion: firstText(raw.localVersion) || null,
+        localReason: firstText(raw.localReason),
+        comparison: ['same', 'local-older', 'local-newer', 'unknown'].includes(raw.comparison) ? raw.comparison : 'unknown',
+        channel: channelOf(raw.channel),
+        canUpdate: typeof raw.canUpdate === 'boolean' ? raw.canUpdate : undefined,
+        updateHint: firstText(raw.updateHint),
+        installHints: stringList(raw.installHints),
+        installPath: firstText(raw.installPath),
+        checkedAt: typeof raw.checkedAt === 'number' && Number.isFinite(raw.checkedAt) ? raw.checkedAt : undefined,
+      }
+    }
+
+    /** Turn a HostRow's cached check fields into a report, when it carries any. */
+    function reportFromRow(row) {
+      if (row === null || typeof row !== 'object') return null
+      if (typeof row.checkedAt !== 'number' || !Number.isFinite(row.checkedAt)) return null
+      return {
+        host: row.host,
+        sshOk: typeof row.sshOk === 'boolean' ? row.sshOk : undefined,
+        sshError: '',
+        remoteInstalled: typeof row.remoteInstalled === 'boolean' ? row.remoteInstalled : undefined,
+        remoteVersion: row.remoteVersion,
+        localVersion: row.localVersion,
+        localReason: row.localReason,
+        comparison: row.comparison,
+        channel: row.channel,
+        canUpdate: row.canUpdate,
+        updateHint: row.updateHint,
+        installHints: row.installHints,
+        installPath: row.installPath,
+        checkedAt: row.checkedAt,
+      }
+    }
+
+    /** Normalize one `connect` session; null when the Host returned nothing usable. */
+    function normalizeSession(raw, fallbackHost) {
+      if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null
+      const host = firstText(raw.host, fallbackHost)
+      if (host === '') return null
+      return {
+        host,
+        state: ['idle', 'starting', 'connected', 'failed'].includes(raw.state) ? raw.state : 'connected',
+        url: firstText(raw.url),
+        error: firstText(raw.error),
+      }
+    }
+
+    /** The session a row represents: the live Host state wins over the cached one. */
+    function sessionFor(row, stored) {
+      if (row.state === 'idle') {
+        if (stored !== undefined && stored !== null && stored.state !== 'idle') return stored
+        return null
+      }
+      return {
+        host: row.host,
+        state: row.state,
+        url: firstText(row.url, stored !== undefined && stored !== null ? stored.url : ''),
+        error: firstText(row.error, stored !== undefined && stored !== null ? stored.error : ''),
+      }
+    }
+
+    /** Merge row-carried check facts into the per-host report cache, newest wins. */
+    function mergeRowReports(previous, rows) {
+      let next = null
+      for (const row of rows) {
+        const seeded = reportFromRow(row)
+        if (seeded === null) continue
+        const current = previous[row.host]
+        const newer = current === undefined
+          || (typeof seeded.checkedAt === 'number'
+            && (typeof current.checkedAt !== 'number' || seeded.checkedAt > current.checkedAt))
+        if (!newer) continue
+        if (next === null) next = { ...previous }
+        next[row.host] = seeded
+      }
+      return next === null ? previous : next
+    }
+
+    /** Drop cached sessions whose Host row no longer reports one. */
+    function reconcileSessions(previous, rows) {
+      const hosts = Object.keys(previous)
+      if (hosts.length === 0) return previous
+      const byHost = new Map(rows.map((row) => [row.host, row]))
+      let changed = false
+      const next = {}
+      for (const host of hosts) {
+        const row = byHost.get(host)
+        const stored = previous[host]
+        if (row === undefined || row.state === 'idle') {
+          changed = true
+          continue
+        }
+        const merged = {
+          ...stored,
+          host,
+          state: row.state,
+          url: firstText(row.url, stored.url),
+          error: firstText(row.error, stored.error),
+        }
+        next[host] = merged
+        if (merged.state !== stored.state || merged.url !== stored.url || merged.error !== stored.error) changed = true
+      }
+      return changed ? next : previous
+    }
+
+    /** The whole settings page. */
+    function RemoteDshPage(props) {
+      const t = typeof props?.t === 'function' ? props.t : (key) => key
+      const idBase = typeof props?.idPrefix === 'string' && props.idPrefix !== '' ? props.idPrefix : 'remote-dsh'
+      const [hosts, setHosts] = React.useState({
+        rows: [], saved: [], capabilities: [], favorites: [], sshConfig: { path: '', error: '' },
+        loading: true, failed: false, error: '',
+      })
+      const [expanded, setExpanded] = React.useState({})
+      const [reports, setReports] = React.useState({})
+      const [sessions, setSessions] = React.useState({})
+      const [checking, setChecking] = React.useState({})
+      const [busy, setBusy] = React.useState({})
+      const [errors, setErrors] = React.useState({})
+      const [notices, setNotices] = React.useState({})
+      const [confirmingLocal, setConfirmingLocal] = React.useState({})
+      const [confirmKill, setConfirmKill] = React.useState({})
+      const [favoriteBusy, setFavoriteBusy] = React.useState({})
+      const [syncInfo, setSyncInfo] = React.useState(null)
+      const [syncDir, setSyncDir] = React.useState('')
+      const [syncBusy, setSyncBusy] = React.useState(false)
+      const [syncResult, setSyncResult] = React.useState(null)
+      const [syncError, setSyncError] = React.useState('')
+      const [syncPlugins, setSyncPlugins] = React.useState([])
+      const [syncRegistry, setSyncRegistry] = React.useState([])
+      const [syncSettings, setSyncSettings] = React.useState(true)
+      const [copiedHost, setCopiedHost] = React.useState('')
+      const [draft, setDraft] = React.useState('')
+      const [addBusy, setAddBusy] = React.useState(false)
+      const [addError, setAddError] = React.useState('')
+      const [pageNotice, setPageNotice] = React.useState('')
+      const [manualRefreshing, setManualRefreshing] = React.useState(false)
+      const [filter, setFilter] = React.useState('')
+      const checkingRef = React.useRef({})
+      const runningRef = React.useRef({})
+      const copyTimerRef = React.useRef(undefined)
+      const mountedRef = React.useRef(true)
+      React.useEffect(() => () => {
+        mountedRef.current = false
+      }, [])
+
+      /** Cheap list refresh: no SSH, no auto-check. */
+      const refresh = React.useCallback(async () => {
+        try {
+          const data = await post('hosts', {})
+          const next = normalizeHosts(data)
+          setHosts({
+            rows: next.rows,
+            saved: next.saved,
+            capabilities: next.capabilities,
+            favorites: next.favorites,
+            sshConfig: next.sshConfig,
+            loading: false,
+            failed: false,
+            error: '',
+          })
+          setReports((previous) => mergeRowReports(previous, next.rows))
+          setSessions((previous) => reconcileSessions(previous, next.rows))
+          if ((next.capabilities ?? []).includes('syncExport') && syncInfoRef.current === null) {
+            syncInfoRef.current = 'loading'
+            void post('syncInventory', {}).then((data) => {
+              const inventory = data.inventory ?? null
+              syncInfoRef.current = inventory
+              setSyncInfo(inventory)
+              const suggested = inventory !== null && typeof inventory.defaultDir === 'string' ? inventory.defaultDir : ''
+              if (suggested !== '') setSyncDir((current) => (current === '' ? suggested : current))
+              if (inventory !== null) {
+                setSyncPlugins(Array.isArray(inventory.homebrewed) ? inventory.homebrewed.map((plugin) => plugin.name) : [])
+                setSyncRegistry(Array.isArray(inventory.web) ? inventory.web.map((plugin) => plugin.name) : [])
+              }
+            }).catch(() => {
+              syncInfoRef.current = null
+            })
+          }
+        } catch (error) {
+          const message = errorMessage(error)
+          setHosts((previous) => ({ ...previous, loading: false, failed: true, error: message }))
+        }
+      }, [])
+
+      const syncCapable = (hosts.capabilities ?? []).includes('syncExport')
+      const favoritesCapable = (hosts.capabilities ?? []).includes('favorites')
+      const syncInfoRef = React.useRef(null)
+
+      React.useEffect(() => {
+        void refresh()
+        const timer = window.setInterval(() => {
+          void refresh()
+        }, REFRESH_MS)
+        return () => {
+          window.clearInterval(timer)
+        }
+      }, [refresh])
+
+      React.useEffect(() => () => {
+        if (copyTimerRef.current !== undefined) {
+          window.clearTimeout(copyTimerRef.current)
+          copyTimerRef.current = undefined
+        }
+      }, [])
+
+      const setHostError = (host, message) => {
+        setErrors((previous) => (previous[host] === message ? previous : { ...previous, [host]: message }))
+      }
+      const clearHostError = (host) => {
+        setErrors((previous) => {
+          if (previous[host] === undefined) return previous
+          const next = { ...previous }
+          delete next[host]
+          return next
+        })
+      }
+      const setHostNotice = (host, message) => {
+        setNotices((previous) => ({ ...previous, [host]: message }))
+      }
+      const clearHostNotice = (host) => {
+        setNotices((previous) => {
+          if (previous[host] === undefined) return previous
+          const next = { ...previous }
+          delete next[host]
+          return next
+        })
+      }
+      const forgetHostState = (host) => {
+        setErrors((previous) => {
+          if (previous[host] === undefined) return previous
+          const next = { ...previous }
+          delete next[host]
+          return next
+        })
+        setNotices((previous) => {
+          if (previous[host] === undefined) return previous
+          const next = { ...previous }
+          delete next[host]
+          return next
+        })
+        setConfirmingLocal((previous) => {
+          if (previous[host] === undefined) return previous
+          const next = { ...previous }
+          delete next[host]
+          return next
+        })
+        setConfirmKill((previous) => {
+          if (previous[host] === undefined) return previous
+          const next = { ...previous }
+          delete next[host]
+          return next
+        })
+      }
+
+      const setHostBusy = (host, action) => {
+        setBusy((previous) => ({ ...previous, [host]: action }))
+      }
+      const clearHostBusy = (host) => {
+        setBusy((previous) => {
+          if (previous[host] === undefined) return previous
+          const next = { ...previous }
+          delete next[host]
+          return next
+        })
+      }
+
+      /** Shared busy/error wrapper for one host action. */
+      const runHostAction = async (host, action, work) => {
+        if (runningRef.current[host] === true) return
+        runningRef.current[host] = true
+        setHostBusy(host, action)
+        clearHostError(host)
+        clearHostNotice(host)
+        setPageNotice('')
+        try {
+          await work()
+        } catch (error) {
+          setExpanded((previous) => (previous[host] === true ? previous : { ...previous, [host]: true }))
+          setHostError(host, errorMessage(error) || t('unknownError'))
+          void refresh()
+        } finally {
+          runningRef.current[host] = false
+          clearHostBusy(host)
+        }
+      }
+
+      /** Probe one host; the only action allowed to run on its own after expanding. */
+      const checkHost = async (host) => {
+        if (checkingRef.current[host] === true) return
+        checkingRef.current[host] = true
+        setChecking((previous) => ({ ...previous, [host]: true }))
+        try {
+          const data = await post('check', { host })
+          const report = normalizeReport(data && data.report, host)
+          if (report === null) throw new Error(t('unknownError'))
+          setReports((previous) => ({ ...previous, [host]: report }))
+          clearHostError(host)
+        } catch (error) {
+          setHostError(host, errorMessage(error) || t('unknownError'))
+        } finally {
+          checkingRef.current[host] = false
+          setChecking((previous) => {
+            if (previous[host] === undefined) return previous
+            const next = { ...previous }
+            delete next[host]
+            return next
+          })
+        }
+      }
+
+      const reportFor = (row) => {
+        const cached = reports[row.host]
+        return cached !== undefined ? cached : reportFromRow(row)
+      }
+
+      /** Auto-check a host only the first time its card opens. */
+      const ensureChecked = (row) => {
+        if (checkingRef.current[row.host] === true) return
+        if (reportFor(row) !== null) return
+        void checkHost(row.host)
+      }
+
+      const toggleCard = (row) => {
+        const open = expanded[row.host] === true
+        setExpanded((previous) => ({ ...previous, [row.host]: !open }))
+        if (!open) ensureChecked(row)
+      }
+
+      const connectHost = (host) => runHostAction(host, 'connect', async () => {
+        const data = await post('connect', { host })
+        const session = normalizeSession(data && data.session, host)
+        if (session === null) throw new Error(t('unknownError'))
+        setSessions((previous) => ({ ...previous, [host]: session }))
+        setExpanded((previous) => (previous[host] === true ? previous : { ...previous, [host]: true }))
+        void refresh()
+        if (session.url === '') {
+          setHostNotice(host, t('noticeConnected'))
+        } else {
+          let opened = null
+          if (mountedRef.current) {
+            try {
+              opened = window.open(session.url, '_blank', 'noopener,noreferrer')
+            } catch {
+              opened = null
+            }
+          }
+          setHostNotice(host, opened == null ? t('noticeConnectedManual') : t('noticeConnected'))
+        }
+        void checkHost(host)
+      })
+
+      const stopHost = (host) => runHostAction(host, 'disconnect', async () => {
+        await post('disconnect', { host })
+        setSessions((previous) => {
+          if (previous[host] === undefined) return previous
+          const next = { ...previous }
+          delete next[host]
+          return next
+        })
+        setHostNotice(host, t('noticeStopped'))
+        void refresh()
+      })
+
+      /** Star or unstar one host, updating the cached list optimistically. */
+      const toggleFavorite = async (row) => {
+        const next = row.favorite !== true
+        setFavoriteBusy((previous) => ({ ...previous, [row.host]: true }))
+        clearHostError(row.host)
+        try {
+          await post('favorite', { host: row.host, favorite: next })
+          setHosts((previous) => {
+            const favorites = next
+              ? [...new Set([...(previous.favorites ?? []), row.host])]
+              : (previous.favorites ?? []).filter((entry) => entry !== row.host)
+            return {
+              ...previous,
+              favorites,
+              rows: previous.rows.map((entry) => (entry.host === row.host ? { ...entry, favorite: next } : entry)),
+            }
+          })
+        } catch (error) {
+          setHostError(row.host, errorMessage(error) || t('unknownError'))
+          void refresh()
+        } finally {
+          setFavoriteBusy((previous) => {
+            if (previous[row.host] === undefined) return previous
+            const cleaned = { ...previous }
+            delete cleaned[row.host]
+            return cleaned
+          })
+        }
+      }
+
+      const killAllHost = (host) => {
+        setConfirmKill((previous) => ({ ...previous, [host]: false }))
+        void runHostAction(host, 'killAll', async () => {
+          const data = await post('killAll', { host })
+          const count = Number.isFinite(Number(data.killed)) ? Number(data.killed) : 0
+          setHostNotice(host, t('noticeKilled', { count: String(count) }))
+          setSessions((previous) => {
+            if (previous[host] === undefined) return previous
+            const next = { ...previous }
+            delete next[host]
+            return next
+          })
+          void refresh()
+          void checkHost(host)
+        })
+      }
+
+      const updateRemoteHost = (host) => runHostAction(host, 'updateRemote', async () => {
+        const data = await post('updateRemote', { host })
+        const unchanged = data.unchanged === true
+        const before = firstText(data.before) || t('unknown')
+        const after = firstText(data.after) || t('unknown')
+        setHostNotice(host, unchanged
+          ? t('noticeRemoteUnchanged', { after })
+          : t('noticeRemote', { before, after }))
+        void refresh()
+        void checkHost(host)
+      })
+
+      const updateLocalFor = (host) => {
+        setConfirmingLocal((previous) => ({ ...previous, [host]: false }))
+        void runHostAction(host, 'updateLocal', async () => {
+          const data = await post('updateLocal', {})
+          const unchanged = data.unchanged === true
+          const before = firstText(data.before) || t('unknown')
+          const after = firstText(data.after) || t('unknown')
+          setHostNotice(host, unchanged
+            ? t('noticeLocalUnchanged', { after })
+            : t('noticeLocal', { before, after }))
+          void refresh()
+          void checkHost(host)
+        })
+      }
+
+      const forgetHost = (host) => runHostAction(host, 'forget', async () => {
+        await post('forget', { host })
+        setExpanded((previous) => {
+          if (previous[host] === undefined) return previous
+          const next = { ...previous }
+          delete next[host]
+          return next
+        })
+        setSessions((previous) => {
+          if (previous[host] === undefined) return previous
+          const next = { ...previous }
+          delete next[host]
+          return next
+        })
+        forgetHostState(host)
+        setCopiedHost((previous) => (previous === host ? '' : previous))
+        setPageNotice(t('noticeForgotten', { host }))
+        void refresh()
+      })
+
+      const toggleName = (list, setList, name) => {
+        setList(list.includes(name) ? list.filter((entry) => entry !== name) : [...list, name])
+      }
+
+      const exportSync = async () => {
+        if (syncBusy) return
+        if (syncPlugins.length === 0 && syncRegistry.length === 0 && syncSettings !== true) {
+          setSyncError(t('syncNothing'))
+          return
+        }
+        setSyncBusy(true)
+        setSyncError('')
+        setSyncResult(null)
+        try {
+          const data = await post('exportSync', {
+            dir: syncDir,
+            plugins: syncPlugins,
+            registry: syncRegistry,
+            settings: syncSettings === true,
+          })
+          setSyncResult({
+            dir: String(data.dir ?? syncDir),
+            copied: Array.isArray(data.copied) ? data.copied : [],
+            missing: Array.isArray(data.missing) ? data.missing : [],
+            web: Array.isArray(data.web) ? data.web : [],
+          })
+          if (typeof data.dir === 'string' && data.dir !== '') setSyncDir(data.dir)
+        } catch (error) {
+          setSyncError(errorMessage(error) || t('unknownError'))
+        } finally {
+          setSyncBusy(false)
+        }
+      }
+
+      const addHost = async () => {
+        if (addBusy) return
+        const host = draft.trim()
+        if (host === '') {
+          setAddError(t('needHost'))
+          return
+        }
+        setAddBusy(true)
+        setAddError('')
+        setPageNotice('')
+        try {
+          const data = await post('remember', { host })
+          const saved = Array.isArray(data.saved) ? data.saved.filter((value) => typeof value === 'string') : []
+          setHosts((previous) => ({ ...previous, saved }))
+          setDraft('')
+          setPageNotice(t('noticeRemembered', { host }))
+          void refresh()
+        } catch (error) {
+          setAddError(errorMessage(error) || t('unknownError'))
+        } finally {
+          setAddBusy(false)
+        }
+      }
+
+      const manualRefresh = async () => {
+        if (manualRefreshing) return
+        setManualRefreshing(true)
+        await refresh()
+        setManualRefreshing(false)
+      }
+
+      const copyHostUrl = async (host, url) => {
+        try {
+          if (typeof navigator === 'undefined' || navigator.clipboard === undefined
+            || typeof navigator.clipboard.writeText !== 'function') {
+            throw new Error('clipboard unavailable')
+          }
+          await navigator.clipboard.writeText(url)
+          setCopiedHost(host)
+          if (copyTimerRef.current !== undefined) window.clearTimeout(copyTimerRef.current)
+          copyTimerRef.current = window.setTimeout(() => {
+            setCopiedHost('')
+            copyTimerRef.current = undefined
+          }, COPY_FEEDBACK_MS)
+        } catch {
+          setHostError(host, t('copyFailed'))
+        }
+      }
+
+      const renderFact = (name, value) => h(React.Fragment, { key: name },
+        h('dt', { style: styles.factName }, name),
+        h('dd', { style: styles.factValue }, value))
+
+      const renderUrl = (row, url) => h('div', { style: styles.urlBox },
+        h('p', { style: styles.url }, url),
+        h('div', { style: styles.actions },
+          h('a', {
+            href: url,
+            target: '_blank',
+            rel: 'noopener noreferrer',
+            style: styles.link,
+          }, t('openRemote')),
+          h('button', {
+            type: 'button',
+            style: styles.quiet,
+            onClick: () => {
+              void copyHostUrl(row.host, url)
+            },
+          }, copiedHost === row.host ? t('copied') : t('copyUrl'))),
+        h('p', { style: styles.meta }, t('urlHint')))
+
+      const renderPanel = (row, report, session) => {
+        const busyAction = busy[row.host]
+        const isChecking = checking[row.host] === true
+        const disabled = busyAction !== undefined || isChecking
+        const confirming = confirmingLocal[row.host] === true
+        const localVersion = firstText(report !== null ? report.localVersion : '', row.localVersion)
+        const localReason = firstText(report !== null ? report.localReason : '', row.localReason)
+        const remoteVersion = firstText(report !== null ? report.remoteVersion : '', row.remoteVersion)
+        const remoteInstalled = report !== null && typeof report.remoteInstalled === 'boolean'
+          ? report.remoteInstalled
+          : row.remoteInstalled
+        const sshKnown = report !== null && typeof report.sshOk === 'boolean' ? report.sshOk : row.sshOk
+        const comparison = firstText(report !== null ? report.comparison : '', row.comparison) || 'unknown'
+        const checked = report !== null || typeof row.checkedAt === 'number'
+        const sshError = firstText(report !== null ? report.sshError : '')
+        const channel = firstText(report !== null ? report.channel : '', row.channel)
+        const canUpdate = report !== null && typeof report.canUpdate === 'boolean' ? report.canUpdate : row.canUpdate
+        const updateHint = firstText(report !== null ? report.updateHint : '', row.updateHint)
+        const installHints = report !== null ? report.installHints : row.installHints
+        const installPath = firstText(report !== null ? report.installPath : '', row.installPath)
+        const installed = remoteInstalled !== false
+        const confirmingKill = confirmKill[row.host] === true
+        const localText = localVersion !== '' ? localVersion : (localReason !== '' ? localReason : t('unknown'))
+        const remoteText = remoteVersion !== '' ? remoteVersion : (remoteInstalled === false ? t('notInstalled') : t('unknown'))
+        const sshText = sshKnown === true ? t('sshReachable') : (sshKnown === false ? t('sshFailed') : t('unknown'))
+        const sourceText = row.source === 'saved' ? t('sourceSaved') : t('sourceSshConfig')
+        const url = session !== null && session.url !== '' ? session.url : firstText(row.url)
+        const sessionError = session !== null ? session.error : ''
+        const hasSession = session !== null
+        const sessionActive = session !== null && (session.state === 'starting' || session.state === 'connected')
+        const versionForCompare = remoteVersion !== '' ? remoteVersion : t('unknown')
+        const localForCompare = localVersion !== '' ? localVersion : t('unknown')
+        let statusText = t('comparisonUnknown')
+        let statusTone = 'idle'
+        if (!installed && checked) {
+          statusText = t('notInstalledHelp')
+          statusTone = 'warn'
+        } else if (comparison === 'same') {
+          statusText = t('inSync', { version: versionForCompare })
+          statusTone = 'success'
+        } else if (comparison === 'local-newer') {
+          statusText = t('remoteOlder', { remote: versionForCompare, local: localForCompare })
+          statusTone = 'warn'
+        } else if (comparison === 'local-older') {
+          statusText = t('localOlder', { remote: versionForCompare, local: localForCompare })
+          statusTone = 'warn'
+        } else if (localVersion === '') {
+          statusText = t('comparisonNoLocal')
+          statusTone = 'warn'
+        } else if (!checked) {
+          statusText = t('comparisonNotChecked')
+        }
+        if (sessionError !== '') statusTone = 'error'
+        const needsRemoteUpdate = installed && comparison === 'local-newer'
+        const updateBlocked = needsRemoteUpdate && canUpdate === false
+        const needsLocalUpdate = comparison === 'local-older'
+        const hostError = errors[row.host]
+        const hostNotice = notices[row.host]
+        const panelId = `remote-dsh-panel-${hostSlug(row.host)}`
+        return h('div', {
+          id: panelId,
+          role: 'region',
+          'aria-label': t('panelLabel', { host: row.host }),
+          style: styles.panel,
+        },
+          isChecking ? h('p', { style: styles.meta, role: 'status' }, t('checking')) : null,
+          h('dl', { style: styles.facts },
+            renderFact(t('factLocal'), localText),
+            renderFact(t('factRemote'), remoteText),
+            renderFact(t('factSsh'), sshText),
+            channel !== '' ? renderFact(t('factChannel'), channelLabel(t, channel)) : null,
+            installPath !== '' ? renderFact(t('factPath'), installPath) : null,
+            renderFact(t('factSource'), sourceText)),
+          h('p', { style: styles.statusLine },
+            h('span', {
+              style: { ...styles.dot, marginTop: '6px', background: toneColor(statusTone) },
+              'aria-hidden': 'true',
+            }),
+            h('span', null, statusText)),
+          sshKnown === false && sshError !== ''
+            ? h('p', { style: styles.alert, role: 'alert' }, t('sshFailedDetail', { error: sshError }))
+            : null,
+          sessionError !== ''
+            ? h('p', { style: styles.alert, role: 'alert' }, t('sessionError', { error: sessionError }))
+            : null,
+          hostError !== undefined
+            ? h('p', { style: styles.alert, role: 'alert' }, `${t('errorLabel')}: ${hostError}`)
+            : null,
+          hostNotice !== undefined
+            ? h('p', { style: styles.notice, role: 'status' }, hostNotice)
+            : null,
+          !installed && checked ? h('div', { style: styles.hintBox },
+            h('p', { style: styles.confirmText }, t('installHintsLabel')),
+            (installHints ?? []).map((hint) => h('p', { key: hint, style: styles.hintCode }, hint))) : null,
+          updateBlocked ? h('p', { style: styles.hintText }, updateHint !== '' ? updateHint : t('updateHintFallback')) : null,
+          url !== '' ? renderUrl(row, url) : null,
+          h('div', { style: styles.actions },
+            h('button', {
+              type: 'button',
+              style: styles.primary,
+              disabled: disabled || sessionActive || sshKnown === false || !installed,
+              title: !installed ? t('notInstalledShort') : sshKnown === false ? t('sshUnavailableHint') : undefined,
+              onClick: () => {
+                void connectHost(row.host)
+              },
+            }, busyAction === 'connect' ? t('connecting') : t('connect')),
+            h('button', {
+              type: 'button',
+              style: styles.button,
+              disabled,
+              onClick: () => {
+                void checkHost(row.host)
+              },
+            }, isChecking || busyAction === 'check' ? t('checking') : t('check')),
+            needsRemoteUpdate && !updateBlocked
+              ? h('button', {
+                type: 'button',
+                style: styles.button,
+                disabled,
+                onClick: () => {
+                  void updateRemoteHost(row.host)
+                },
+              }, busyAction === 'updateRemote'
+                ? t('updatingRemote')
+                : (remoteInstalled === false ? t('installRemote') : t('updateRemote')))
+              : null,
+            needsLocalUpdate && !confirming
+              ? h('button', {
+                type: 'button',
+                style: styles.button,
+                disabled,
+                onClick: () => {
+                  setConfirmingLocal((previous) => ({ ...previous, [row.host]: true }))
+                },
+              }, busyAction === 'updateLocal' ? t('updatingLocal') : t('updateLocal'))
+              : null,
+            hasSession
+              ? h('button', {
+                type: 'button',
+                style: styles.quiet,
+                disabled,
+                onClick: () => {
+                  void stopHost(row.host)
+                },
+              }, busyAction === 'disconnect' ? t('stopping') : t('stop'))
+              : null,
+            h('span', { style: styles.spacer }),
+            (hosts.capabilities ?? []).includes('killAll')
+              ? h('button', {
+                type: 'button',
+                style: styles.quietDanger,
+                disabled,
+                onClick: () => {
+                  setConfirmKill((previous) => ({ ...previous, [row.host]: true }))
+                },
+              }, t('killAll'))
+              : null,
+            row.source === 'saved'
+              ? h('button', {
+                type: 'button',
+                style: styles.quiet,
+                disabled,
+                onClick: () => {
+                  void forgetHost(row.host)
+                },
+              }, busyAction === 'forget' ? t('forgetting') : t('forget'))
+              : null),
+          confirming
+            ? h('div', { style: styles.confirm },
+              h('p', { style: styles.confirmText }, t('confirmLocal')),
+              h('div', { style: styles.actions },
+                h('button', {
+                  type: 'button',
+                  style: styles.button,
+                  disabled,
+                  onClick: () => {
+                    setConfirmingLocal((previous) => ({ ...previous, [row.host]: false }))
+                  },
+                }, t('cancel')),
+                h('button', {
+                  type: 'button',
+                  style: styles.primary,
+                  disabled,
+                  onClick: () => {
+                    updateLocalFor(row.host)
+                  },
+                }, busyAction === 'updateLocal' ? t('updatingLocal') : t('confirmNow'))))
+            : null,
+          confirmingKill
+            ? h('div', { style: styles.confirm },
+              h('p', { style: styles.confirmText }, t('killAllBody', { host: row.host })),
+              h('div', { style: styles.actions },
+                h('button', {
+                  type: 'button',
+                  style: styles.button,
+                  disabled,
+                  onClick: () => {
+                    setConfirmKill((previous) => ({ ...previous, [row.host]: false }))
+                  },
+                }, t('cancel')),
+                h('button', {
+                  type: 'button',
+                  style: styles.danger,
+                  disabled,
+                  onClick: () => {
+                    killAllHost(row.host)
+                  },
+                }, busyAction === 'killAll' ? t('stoppingAll') : t('killAllConfirm'))))
+            : null)
+      }
+
+      const renderCard = (row) => {
+        const report = reportFor(row)
+        const session = sessionFor(row, sessions[row.host])
+        const open = expanded[row.host] === true
+        const busyAction = busy[row.host]
+        const isChecking = checking[row.host] === true
+        const disabled = busyAction !== undefined
+        const remoteVersion = firstText(report !== null ? report.remoteVersion : '', row.remoteVersion)
+        const remoteInstalled = report !== null && typeof report.remoteInstalled === 'boolean'
+          ? report.remoteInstalled
+          : row.remoteInstalled
+        const checked = report !== null || typeof row.checkedAt === 'number'
+        let versionText = t('notChecked')
+        if (remoteVersion !== '') versionText = `DSH ${remoteVersion}`
+        else if (checked && remoteInstalled === false) versionText = t('notInstalledShort')
+        const sshKnown = report !== null && typeof report.sshOk === 'boolean' ? report.sshOk : row.sshOk
+        const panelId = `remote-dsh-panel-${hostSlug(row.host)}`
+        const hasSession = session !== null
+        const stateText = stateLabel(t, row.state)
+        const headerAction = row.state === 'connected' || row.state === 'starting'
+          ? 'stop'
+          : row.state === 'failed' ? 'retry' : 'connect'
+        return h('div', { key: row.host, style: styles.card },
+          h('div', { className: 'dsh-remote-hosts-head', style: styles.cardHead },
+            favoritesCapable
+              ? h('button', {
+                type: 'button',
+                className: 'dsh-remote-hosts-star',
+                style: row.favorite ? styles.starActive : styles.star,
+                disabled: favoriteBusy[row.host] === true,
+                'aria-pressed': row.favorite === true,
+                'aria-label': row.favorite
+                  ? t('favoriteRemove', { host: row.host })
+                  : t('favoriteAdd', { host: row.host }),
+                title: row.favorite
+                  ? t('favoriteRemove', { host: row.host })
+                  : t('favoriteAdd', { host: row.host }),
+                onClick: (event) => {
+                  event.stopPropagation()
+                  void toggleFavorite(row)
+                },
+              }, row.favorite ? '★' : '☆')
+              : null,
+            h('button', {
+              type: 'button',
+              style: styles.toggle,
+              'aria-expanded': open,
+              'aria-controls': panelId,
+              'aria-label': `${row.host} — ${stateText}, ${versionText}`,
+              onClick: () => {
+                toggleCard(row)
+              },
+            },
+              h('span', {
+                style: { ...styles.chevron, transform: open ? 'rotate(90deg)' : 'none' },
+                'aria-hidden': 'true',
+              }, '›'),
+              h('span', {
+                style: { ...styles.dot, background: stateColor(row.state) },
+                'aria-hidden': 'true',
+              }),
+              h('span', { style: styles.hostName }, row.host),
+              h('span', { style: styles.versionLabel }, t('stateVersion', { state: stateText, version: versionText }))),
+            h('button', {
+              type: 'button',
+              style: styles.compact,
+              disabled,
+              'aria-label': headerAction === 'stop'
+                ? t('ariaStopHost', { host: row.host })
+                : t('ariaConnectHost', { host: row.host }),
+              onClick: (event) => {
+                event.stopPropagation()
+                if (disabled) return
+                if (headerAction === 'stop') {
+                  void stopHost(row.host)
+                } else if (checked && remoteInstalled === false) {
+                  // Nothing to connect to: reveal the warning instead of failing silently.
+                  setExpanded((previous) => (previous[row.host] === true ? previous : { ...previous, [row.host]: true }))
+                  ensureChecked(row)
+                } else {
+                  void connectHost(row.host)
+                }
+              },
+            }, busyAction === 'connect'
+              ? t('connecting')
+              : busyAction === 'disconnect'
+                ? t('stopping')
+                : headerAction === 'stop'
+                  ? t('stop')
+                  : headerAction === 'retry' ? t('retry') : t('connect'))),
+          open ? renderPanel(row, report, session) : null)
+      }
+
+      const configPath = hosts.sshConfig.path !== '' ? hosts.sshConfig.path : t('defaultConfigPath')
+      const loadFailed = hosts.failed === true
+      const loadError = loadFailed ? (hosts.error !== '' ? hosts.error : t('unknownError')) : ''
+      const loading = hosts.loading
+      const rows = hosts.rows
+      const sshConfigError = hosts.sshConfig.error
+
+      const addBlock = h('div', { style: styles.addBlock },
+        h('label', { style: styles.label, htmlFor: `${idBase}-host-input` }, t('hostLabel')),
+        h('div', { style: styles.addRow },
+          h('input', {
+            id: `${idBase}-host-input`,
+            style: styles.input,
+            value: draft,
+            placeholder: t('hostPlaceholder'),
+            spellCheck: false,
+            autoComplete: 'off',
+            onChange: (event) => {
+              setDraft(event.target.value)
+            },
+            onKeyDown: (event) => {
+              if (event.key === 'Enter') {
+                event.preventDefault()
+                void addHost()
+              }
+            },
+          }),
+          h('button', {
+            type: 'button',
+            style: styles.button,
+            disabled: addBusy,
+            onClick: () => {
+              void addHost()
+            },
+          }, addBusy ? t('adding') : t('add'))),
+        h('p', { style: styles.meta }, t('configPath', { path: configPath })),
+        sshConfigError !== ''
+          ? h('p', { style: styles.alert, role: 'alert' }, t('configError', { error: sshConfigError }))
+          : null,
+        addError !== ''
+          ? h('p', { style: styles.alert, role: 'alert' }, `${t('errorLabel')}: ${addError}`)
+          : null)
+
+      const errorBlock = loadFailed
+        ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px' } },
+          h('p', { style: styles.alert, role: 'alert' }, t('loadError', { error: loadError })),
+          h('div', { style: styles.actions },
+            h('button', {
+              type: 'button',
+              style: styles.button,
+              disabled: manualRefreshing,
+              onClick: () => {
+                void manualRefresh()
+              },
+            }, manualRefreshing ? t('refreshing') : t('retry'))))
+        : null
+
+      const emptyBlock = h('div', { style: styles.empty },
+        h('p', { style: styles.emptyTitle }, t('emptyTitle')),
+        h('p', { style: styles.meta }, t('emptyBody', { path: configPath })),
+        h('pre', { style: styles.code }, t('emptyExample')),
+        h('div', { style: styles.actions },
+          h('button', {
+            type: 'button',
+            style: styles.button,
+            disabled: manualRefreshing,
+            onClick: () => {
+              void manualRefresh()
+            },
+          }, manualRefreshing ? t('refreshing') : t('refresh'))))
+
+      const trimmedFilter = filter.trim().toLowerCase()
+      const rank = (row) => (row.favorite === true ? 0 : 10)
+        + (row.state === 'connected' || row.state === 'starting' ? 0 : row.state === 'failed' ? 1 : 2)
+      const orderedRows = rows
+        .map((row, index) => ({ row, index }))
+        .sort((left, right) => (rank(left.row) - rank(right.row)) || (left.index - right.index))
+        .map((entry) => entry.row)
+      const visibleRows = trimmedFilter === ''
+        ? orderedRows
+        : orderedRows.filter((row) => row.host.toLowerCase().includes(trimmedFilter))
+
+      let content
+      if (loading && rows.length === 0) {
+        content = h('p', { style: styles.meta, role: 'status' }, t('loading'))
+      } else if (rows.length > 0) {
+        content = h('div', { style: styles.list },
+          rows.length > 6
+            ? h('div', { style: styles.filterRow },
+              h('input', {
+                id: `${idBase}-filter`,
+                style: styles.input,
+                value: filter,
+                placeholder: t('filterPlaceholder'),
+                'aria-label': t('filterPlaceholder'),
+                spellCheck: false,
+                autoComplete: 'off',
+                onChange: (event) => {
+                  setFilter(event.target.value)
+                },
+              }))
+            : null,
+          errorBlock,
+          visibleRows.map((row) => renderCard(row)),
+          visibleRows.length === 0 ? h('p', { style: styles.meta }, t('noMatches')) : null)
+      } else if (loadFailed) {
+        content = errorBlock
+      } else {
+        content = emptyBlock
+      }
+
+
+      /** One checkbox group of the sync bundle. */
+      const syncGroup = (title, entries, selected, setSelected, note, describe) => h('div', { style: styles.syncGroup },
+        h('div', { style: styles.syncGroupHead },
+          h('span', { style: styles.syncGroupTitle }, title),
+          h('button', {
+            type: 'button',
+            style: styles.quiet,
+            disabled: syncBusy,
+            onClick: () => {
+              setSelected(entries.map((entry) => entry.name))
+            },
+          }, t('syncAll')),
+          h('button', {
+            type: 'button',
+            style: styles.quiet,
+            disabled: syncBusy,
+            onClick: () => {
+              setSelected([])
+            },
+          }, t('syncNone'))),
+        entries.length === 0
+          ? h('p', { style: styles.meta }, t('syncEmpty'))
+          : entries.map((entry) => h('label', { key: entry.name, style: styles.checkRow },
+            h('input', {
+              type: 'checkbox',
+              checked: selected.includes(entry.name),
+              disabled: syncBusy,
+              style: { accentColor: 'var(--dsw-alias-brand-primary)' },
+              onChange: () => {
+                toggleName(selected, setSelected, entry.name)
+              },
+            }),
+            h('span', { style: styles.checkLabel }, entry.name),
+            h('span', { style: styles.checkMeta }, describe(entry)))),
+        note === '' ? null : h('p', { style: styles.meta }, note))
+
+      const syncBlock = syncCapable
+        ? h('div', { style: styles.syncBox },
+          h('h3', { style: styles.sectionTitle }, t('syncTitle')),
+          h('p', { style: styles.meta }, t('syncLead')),
+          syncInfo === null
+            ? h('p', { style: styles.meta, role: 'status' }, t('loading'))
+            : h(React.Fragment, null,
+              syncGroup(
+                t('syncHomebrewed'),
+                Array.isArray(syncInfo.homebrewed) ? syncInfo.homebrewed : [],
+                syncPlugins,
+                setSyncPlugins,
+                '',
+                (entry) => (entry.exists === false ? t('syncLinkMissing') : String(entry.path ?? '')),
+              ),
+              syncGroup(
+                t('syncRegistry'),
+                Array.isArray(syncInfo.web) ? syncInfo.web : [],
+                syncRegistry,
+                setSyncRegistry,
+                t('syncRegistryNote'),
+                (entry) => String(entry.version ?? ''),
+              ),
+              h('label', { style: styles.checkRow },
+                h('input', {
+                  type: 'checkbox',
+                  checked: syncSettings === true,
+                  disabled: syncBusy,
+                  style: { accentColor: 'var(--dsw-alias-brand-primary)' },
+                  onChange: () => {
+                    setSyncSettings((value) => value !== true)
+                  },
+                }),
+                h('span', { style: styles.checkLabel }, t('syncSettingsToggle')),
+                h('span', { style: styles.checkMeta }, 'settings/cordis.patch.yml')),
+              h('div', { style: styles.field },
+                h('label', { style: styles.label, htmlFor: `${idBase}-sync-dir` }, t('syncDirLabel')),
+                h('div', { style: styles.addRow },
+                  h('input', {
+                    id: `${idBase}-sync-dir`,
+                    style: styles.input,
+                    value: syncDir,
+                    placeholder: t('syncDirLabel'),
+                    spellCheck: false,
+                    autoComplete: 'off',
+                    onChange: (event) => {
+                      setSyncDir(event.target.value)
+                    },
+                  }),
+                  h('button', {
+                    type: 'button',
+                    style: styles.button,
+                    disabled: syncBusy,
+                    onClick: () => {
+                      void exportSync()
+                    },
+                  }, syncBusy ? t('syncExporting') : t('syncExport')))),
+              h('p', { style: styles.meta }, t('syncDirHint'))),
+          syncResult !== null
+            ? h('div', { style: styles.hintBox },
+              h('p', { style: styles.confirmText }, t('syncDone', { dir: syncResult.dir })),
+              h('p', { style: styles.meta }, t('syncCounts', {
+                plugins: String(syncResult.copied.length),
+                web: String(syncResult.web.length),
+              })),
+              syncResult.missing.length > 0
+                ? h('p', { style: styles.alert }, t('syncMissing', {
+                  names: syncResult.missing.map((plugin) => String(plugin.name ?? '')).join(', '),
+                }))
+                : null)
+            : null,
+          syncError !== ''
+            ? h('p', { style: styles.alert, role: 'alert' }, `${t('errorLabel')}: ${syncError}`)
+            : null,
+          h('p', { style: styles.meta }, t('syncNote')))
+        : null
+
+      return h('section', { style: styles.page, 'aria-labelledby': `${idBase}-heading` },
+        h('style', null,
+          '.dsh-remote-hosts-head:hover{background:var(--dsw-alias-interactive-bg-hover)}'
+          + '.dsh-remote-hosts-star:hover{background:var(--dsw-alias-interactive-bg-hover)}'
+          + '.dsh-remote-hosts-head{border-radius:var(--dsw-radius-lg);transition:background 120ms ease}'),
+        h('div', { style: styles.header },
+          h('h2', { id: `${idBase}-heading`, style: styles.title }, t('title')),
+          h('p', { style: styles.lead }, t('lead'))),
+        addBlock,
+        pageNotice !== ''
+          ? h('p', { style: styles.notice, role: 'status' }, pageNotice)
+          : null,
+        h('div', { style: styles.sectionHead },
+          h('h3', { style: styles.sectionTitle }, t('hostsTitle')),
+          h('button', {
+            type: 'button',
+            style: styles.quiet,
+            disabled: manualRefreshing,
+            onClick: () => {
+              void manualRefresh()
+            },
+          }, manualRefreshing ? t('refreshing') : t('refresh'))),
+        content,
+        syncBlock,
+        h('p', { style: styles.footer }, t('footer')))
+    }
+
+
+    /**
+     * A minimal shared open/closed flag for the composer chip and the overlay.
+     * The two surfaces are separate slot registrations, so the state lives here
+     * instead of inside either component.
+     */
+    function createLauncher() {
+      const listeners = new Set()
+      return {
+        open: false,
+        set(next) {
+          if (this.open === next) return
+          this.open = next
+          for (const listener of [...listeners]) listener()
+        },
+        subscribe(listener) {
+          listeners.add(listener)
+          return () => {
+            listeners.delete(listener)
+          }
+        },
+      }
+    }
+
+    /** Subscribe one component to the launcher flag. */
+    function useLauncherOpen(launcher) {
+      const [open, setOpen] = React.useState(launcher.open)
+      React.useEffect(() => launcher.subscribe(() => {
+        setOpen(launcher.open)
+      }), [launcher])
+      return open
+    }
+
+    /** The sidebar-foot action beside Settings. */
+    function makeFooterAction(launcher) {
+      return function RemoteDshFooterAction(props) {
+        const t = typeof props?.t === 'function' ? props.t : (key) => key
+        return [
+          h('style', { key: 'remote-dsh-footer-style' },
+            '.dsh-remote-hosts-footer{display:inline-flex;align-items:center;justify-content:center;'
+            + 'width:32px;height:32px;border-radius:8px;border:1px solid transparent;background:transparent;'
+            + 'color:var(--dsw-alias-label-secondary);cursor:pointer}'
+            + '.dsh-remote-hosts-footer:hover{background:var(--dsw-alias-interactive-bg-hover);'
+            + 'color:var(--dsw-alias-label-primary)}'
+            + '.dsh-remote-hosts-footer:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);'
+            + 'outline-offset:1px}'),
+          h('button', {
+            key: 'remote-dsh-footer-button',
+            type: 'button',
+            className: 'dsh-remote-hosts-footer',
+            title: t('footerActionLabel'),
+            'aria-label': t('footerActionLabel'),
+            onClick: () => {
+              launcher.set(true)
+            },
+          }, h('span', { 'aria-hidden': 'true', style: styles.footerGlyph }, 'SSH')),
+        ]
+      }
+    }
+
+    /** The composer-dock chip that opens the dialog. */
+    function makeChip(launcher) {
+      return function RemoteDshChip(props) {
+        const t = typeof props?.t === 'function' ? props.t : (key) => key
+        return h('button', {
+          type: 'button',
+          style: styles.chip,
+          title: t('launcherHint'),
+          onClick: () => {
+            launcher.set(true)
+          },
+        }, t('launcherTitle'))
+      }
+    }
+
+    /** The frame-wide dialog; it renders nothing while closed. */
+    function makeDialog(launcher) {
+      return function RemoteDshDialog(props) {
+        const t = typeof props?.t === 'function' ? props.t : (key) => key
+        const open = useLauncherOpen(launcher)
+        const panelRef = React.useRef(null)
+        const previousFocusRef = React.useRef(null)
+        React.useEffect(() => {
+          if (!open) return undefined
+          previousFocusRef.current = document.activeElement
+          const focusableSelector = 'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
+          const onKeyDown = (event) => {
+            if (event.key === 'Escape') {
+              launcher.set(false)
+              return
+            }
+            if (event.key !== 'Tab' || panelRef.current === null) return
+            const focusable = panelRef.current.querySelectorAll(focusableSelector)
+            if (focusable.length === 0) return
+            const first = focusable[0]
+            const last = focusable[focusable.length - 1]
+            if (event.shiftKey && document.activeElement === first) {
+              event.preventDefault()
+              last.focus()
+            } else if (!event.shiftKey && document.activeElement === last) {
+              event.preventDefault()
+              first.focus()
+            }
+          }
+          window.addEventListener('keydown', onKeyDown)
+          const timer = window.setTimeout(() => {
+            if (panelRef.current !== null && typeof panelRef.current.focus === 'function') panelRef.current.focus()
+          }, 0)
+          return () => {
+            window.removeEventListener('keydown', onKeyDown)
+            window.clearTimeout(timer)
+            const previous = previousFocusRef.current
+            if (previous !== null && typeof previous.focus === 'function') {
+              try {
+                previous.focus()
+              } catch {
+                // The element that opened the dialog is gone.
+              }
+            }
+          }
+        }, [open])
+        if (!open) return null
+        return h('div', {
+          style: styles.backdrop,
+          onMouseDown: (event) => {
+            if (event.target === event.currentTarget) launcher.set(false)
+          },
+        }, h('div', {
+          role: 'dialog',
+          'aria-modal': 'true',
+          'aria-label': t('title'),
+          tabIndex: -1,
+          ref: panelRef,
+          style: styles.dialog,
+        },
+        h('div', { style: styles.dialogHead },
+          h('button', {
+            type: 'button',
+            style: styles.dialogClose,
+            'aria-label': t('close'),
+            onClick: () => {
+              launcher.set(false)
+            },
+          }, '✕')),
+        h('div', { style: styles.dialogBody }, h(RemoteDshPage, { t, idPrefix: 'remote-dsh-dialog' }))))
+      }
+    }
+
+    return {
+      inject: ['slots', 'locale'],
+      apply(ctx) {
+        ctx.effect(() => ctx.locale.register(NS, { en: EN, zh: ZH }), 'remote-dsh: dictionaries')
+        const t = ctx.locale.bind(NS)
+        const launcher = createLauncher()
+        ctx.slots.inject('settings.section', () => ctx.slots.register({
+          name: 'settings.section',
+          id: 'remote-dsh',
+          order: 60,
+          label: () => t('title'),
+          locale: NS,
+        }, RemoteDshPage))
+        ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({
+          name: 'sidebar.footer.action',
+          id: 'remote-dsh-launcher',
+          order: 40,
+          locale: NS,
+        }, makeFooterAction(launcher)))
+        ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
+          name: 'conversation.composer.dock',
+          id: 'remote-dsh-launcher',
+          order: 6,
+          locale: NS,
+        }, makeChip(launcher)))
+        ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+          name: 'shell.overlay',
+          id: 'remote-dsh-launcher',
+          order: 30,
+          locale: NS,
+        }, makeDialog(launcher)))
+      },
+    }
+  },
+})

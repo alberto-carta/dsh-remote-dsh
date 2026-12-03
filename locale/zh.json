@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "远程 DSH",
+    "description": "通过 SSH 把本界面连接到另一台计算机上的 DSH Web 会话；当该机器的 DSH 缺失或较旧时，安装或更新它。新增“远程 DSH”输入框图标与设置页，以及 remote_dsh 代理工具。",
+    "detail": "docs/DETAIL.md"
+  }
+}

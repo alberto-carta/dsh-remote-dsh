@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Remote DSH",
+    "description": "Connect this GUI to a DSH web session on another computer over SSH, and install or update that computer's DSH when it is missing or older. Adds a Remote DSH composer chip and settings page plus a remote_dsh agent tool.",
+    "detail": "docs/DETAIL.md"
+  }
+}

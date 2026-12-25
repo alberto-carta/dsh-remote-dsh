@@ -16,7 +16,7 @@ The page never runs SSH by itself: **Check** and **Connect** do, and the 8-secon
 
 ## How a connection is built
 
-1. The remote login shell is probed for `dsh --version`, trying the plain PATH, then `bash -lc`, `sh -lc`, and `zsh -lc`, because non-interactive SSH sessions usually miss the shell profiles that put `dsh` on `PATH`.
+1. The remote login shell is probed for `dsh --version`, trying the plain PATH, then `bash -lc`, then a PATH wrapper that prepends the usual toolchain dirs (latest nvm node, `~/.local/bin`, npm-global, yarn, bun, volta, asdf shims, pnpm), then `sh -lc` and `zsh -lc`, because non-interactive SSH sessions usually miss the shell profiles that put `dsh` on `PATH`.
 2. When the remote DSH is missing, or older and you allowed an update, its own `npm` (falling back to `pnpm`) installs `@deepseek-ai/dsh@latest`.
 3. `dsh --profile web --no-open --port 0` starts on that machine; the `dsh web:` line gives the OS-assigned port and the launch token.
 4. A free loopback port on this machine is forwarded to that remote port; the page offers `http://127.0.0.1:<port>/?token=…`.

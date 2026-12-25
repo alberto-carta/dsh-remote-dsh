@@ -35,7 +35,7 @@ Opening a card checks the host once if it has never been checked; after that the
 
 ## How a connection is built
 
-1. The remote login shell is probed for `dsh --version`, trying the plain PATH first and then `bash -lc`, `sh -lc`, and `zsh -lc`, because a non-interactive SSH session usually misses the shell profiles that put `dsh` on `PATH`.
+1. The remote login shell is probed for `dsh --version`, trying the plain PATH first, then `bash -lc`, then an `env PATH="<toolchain dirs>:$PATH" sh -c` wrapper (latest nvm node, `~/.local/bin`, npm-global, yarn, bun, volta, asdf shims, pnpm), then `sh -lc` and `zsh -lc`, because a non-interactive SSH session usually misses the shell profiles that put `dsh` on `PATH`.
 2. When the remote DSH is missing, or older and an update was allowed, that machine's own `npm` (falling back to `pnpm`) installs `@deepseek-ai/dsh@latest`.
 3. `dsh --profile web --no-open --port 0` starts there; its `dsh web:` line supplies the OS-assigned port and the launch token.
 4. A free loopback port on this machine is forwarded to that remote port, and the card offers `http://127.0.0.1:<port>/?token=…`.

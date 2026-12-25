@@ -66,7 +66,10 @@ const DEFAULT_PORT_START = 3180
 /** How many consecutive local ports are considered. */
 const LOCAL_PORT_ATTEMPTS = 60
 /** Remote command prefixes tried in order; '' means the login PATH already has dsh. */
-const PATH_PROBES = ['', 'bash -lc', 'sh -lc', 'zsh -lc']
+const EXTRA_BIN_DIRS = '$HOME/.nvm/versions/node/$(ls "$HOME/.nvm/versions/node" 2>/dev/null | sort -V | tail -n 1)/bin:$HOME/.local/bin:$HOME/.npm-global/bin:$HOME/.yarn/bin:$HOME/.bun/bin:$HOME/.volta/bin:$HOME/.asdf/shims:$HOME/.local/share/pnpm'
+/** Wrapper for hosts whose dsh lives in an nvm/fnm/volta toolchain absent from the login PATH. */
+const EXTRA_PATH_PREFIX = `env PATH="${EXTRA_BIN_DIRS}:$PATH" sh -c`
+const PATH_PROBES = ['', 'bash -lc', EXTRA_PATH_PREFIX, 'sh -lc', 'zsh -lc']
 /** Remote script that reports where `dsh` lives and which package managers exist. */
 const LOCATE_SCRIPT = [
   'd="$(command -v dsh 2>/dev/null)"',
@@ -81,7 +84,7 @@ const LOCATE_SCRIPT = [
  * pgrep pattern for Web Hosts; the bracket keeps pgrep from matching its own
  * command line and from parsing the leading "--profile" as an option.
  */
-export const DSH_PROCESS_PATTERN = '([d]sh --profile web|[d]sh-desktop-host.*--profile web)'
+export const DSH_PROCESS_PATTERN = '([d]sh --profile web|[d]sh web|[d]sh-desktop-host.*--profile web)'
 
 /**
  * Remote script that stops every `dsh --profile web` process and clears the

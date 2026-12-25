@@ -2591,6 +2591,35 @@ export function apply(ctx) {
     void engine.dispose()
   }, 'remote-dsh: ssh and tunnel children')
 
+  /**
+   * The launch URL for this listener. DSH 0.2.x exposed it on Connection; 0.3
+   * emits `webserver/entry-url` and the Token provider appends the signed URL.
+   */
+  function launchUrl(origin) {
+    const connection = ctx.connection
+    if (connection !== undefined && typeof connection.authenticatedUrl === 'function') {
+      return connection.authenticatedUrl(origin)
+    }
+    try {
+      const entries = []
+      ctx.emit(ctx.webServer, 'webserver/entry-url', origin, entries)
+      const root = new URL(origin)
+      for (const candidate of entries) {
+        try {
+          const parsed = new URL(candidate.url)
+          if (parsed.origin === root.origin && parsed.pathname === root.pathname && parsed.searchParams.getAll('token').length === 1) {
+            return candidate.url
+          }
+        } catch {
+          // A malformed entry from another plugin is ignored.
+        }
+      }
+    } catch {
+      // Not ready yet; the caller retries.
+    }
+    return null
+  }
+
   const runRecordPath = join(harnessHome(), 'remote-dsh', 'run', `${process.pid}.json`)
   let runRecordTimer
   let runRecordStopped = false
@@ -2598,7 +2627,8 @@ export function apply(ctx) {
     if (runRecordStopped) return
     try {
       const origin = ctx.webServer.getOrigin()
-      const url = ctx.connection.authenticatedUrl(origin)
+      const url = launchUrl(origin)
+      if (url === null) throw new Error('the launch URL is not available yet')
       const snap = sessionSnapshot(origin)
       await mkdir(dirname(runRecordPath), { recursive: true, mode: 0o700 })
       await writeFile(runRecordPath, `${JSON.stringify({ ...snap, url })}\n`, { mode: 0o600 })
@@ -2625,15 +2655,20 @@ export function apply(ctx) {
         response.end(JSON.stringify(payload))
       }
       try {
-        const rejection = ctx.connection.requestRejection(request)
-        if (rejection !== undefined) {
-          write(rejection, {
-            ok: false,
-            error: rejection === 401
-              ? 'This browser is not signed in to the local DSH GUI.'
-              : 'This page is not allowed to call the DSH API.',
-          })
-          return
+        // DSH 0.3 WebServer authenticates `required` routes before dispatch;
+        // older versions rely on Connection's requestRejection here.
+        const connection = ctx.connection
+        if (connection !== undefined && typeof connection.requestRejection === 'function') {
+          const rejection = connection.requestRejection(request)
+          if (rejection !== undefined) {
+            write(rejection, {
+              ok: false,
+              error: rejection === 401
+                ? 'This browser is not signed in to the local DSH GUI.'
+                : 'This page is not allowed to call the DSH API.',
+            })
+            return
+          }
         }
         const pathname = new URL(request.url ?? '/', 'http://dsh.internal').pathname
         const action = pathname.startsWith(`${ROUTE_PREFIX}/`) ? pathname.slice(ROUTE_PREFIX.length + 1) : ''
